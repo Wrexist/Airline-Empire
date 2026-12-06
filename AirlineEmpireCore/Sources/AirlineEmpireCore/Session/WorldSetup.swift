@@ -2,9 +2,9 @@
 /// through the ordinary command pipeline (no back-door state construction).
 /// Called at new-game time after the player's airline is founded.
 public enum WorldSetup {
-    /// Fictional-but-plausible carrier names, paired with archetypes in
-    /// rotation. Names must not collide with player choices — validators
-    /// reject duplicates, so collisions just skip a competitor.
+    /// Fictional-but-plausible carrier names. A name the player has already
+    /// taken is skipped for the next free one, so the cast keeps its size
+    /// and its archetypes (eight names for five slots).
     static let competitorNames = [
         "PacificBlue", "Aurora Atlantic", "SwiftJet", "Crown Meridian",
         "TerraLink", "Borealis Air", "Solaria Airways", "Windward Express",
@@ -40,11 +40,18 @@ public enum WorldSetup {
             homes.append(airport)
         }
 
+        // Names in order, past any the player took: the duplicate check
+        // used to reject that competitor outright — a player called
+        // "SwiftJet" played against four rivals, with no regional carrier.
+        // The archetype and livery stay with the slot.
+        var names = competitorNames.filter { name in
+            !engine.state.airlines.values.contains { $0.name == name }
+        }[...]
         for (index, home) in homes.enumerated() {
-            guard index < competitorNames.count else { break }
+            guard let name = names.popFirst() else { break }
             let profile = AIProfile(archetype: archetypes[index % archetypes.count])
             let result = engine.applyNow(FoundAirlineCommand(
-                airlineName: competitorNames[index], kind: .ai,
+                airlineName: name, kind: .ai,
                 homeAirport: home.code, startingCash: startingCash,
                 aiProfile: profile,
                 // Distinct from the player's default and from each other, so
@@ -52,7 +59,7 @@ public enum WorldSetup {
                 livery: Livery.forCompetitor(index: index)))
             guard result == .applied,
                   let airline = engine.state.airlines.values.first(where: {
-                      $0.name == competitorNames[index]
+                      $0.name == name
                   }) else { continue }
             // Starter aircraft in the archetype's preferred class; the AI
             // system employs it on its first decision day.

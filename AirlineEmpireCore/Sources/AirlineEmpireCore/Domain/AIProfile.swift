@@ -86,7 +86,12 @@ public struct AIProfile: Equatable, Codable, Sendable {
     }
 
     /// How it answers a competitor undercutting its route.
-    /// Returns the new fare given (own ref fare, competitor's fare).
+    /// Returns the new fare given (own ref fare, competitor's fare), the
+    /// competitor's read in this route's own cabin terms. The premium rule
+    /// can come out above the airline's current fare (a competitor just
+    /// under 1.1 × ref); `CompetitorAISystem` applies an answer only when
+    /// it is a cut, and recovers a cut toward `priceFactor` once the
+    /// undercut is gone.
     public func priceResponse(referenceFare: Double, competitorFare: Double) -> Double {
         switch archetype {
         case .lowCost:
