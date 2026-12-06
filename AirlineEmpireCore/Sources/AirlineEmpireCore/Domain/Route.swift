@@ -24,6 +24,14 @@ public struct Route: Equatable, Codable, Sendable {
     public var demandInboundToday: Int
     public var remainingOutboundToday: Int
     public var remainingInboundToday: Int
+    /// The fare today's demand was booked at (set daily by DemandSystem with
+    /// the bookings). Boarding sells that pool, so revenue is taken at this
+    /// fare: a fare changed after the day's bookings applies from the next
+    /// day's. Demand used to be booked at midnight's fare and sold at the
+    /// fare in force at departure, so cheap-fare volume could be flown at an
+    /// expensive fare. Nil before the first booking day (and in saves from
+    /// before it), when `ticketPrice` applies.
+    public var fareToday: Money?
     /// Direct operating P&L attribution (docs/ECONOMY.md): current month
     /// accumulates live; previous month is the closed, comparable figure.
     public var economicsThisMonth: RouteMonthEconomics
@@ -52,6 +60,7 @@ public struct Route: Equatable, Codable, Sendable {
         self.demandInboundToday = 0
         self.remainingOutboundToday = 0
         self.remainingInboundToday = 0
+        self.fareToday = nil
         self.economicsThisMonth = RouteMonthEconomics()
         self.economicsLastMonth = RouteMonthEconomics()
         self.openedAt = openedAt
@@ -72,6 +81,9 @@ public struct Route: Equatable, Codable, Sendable {
     /// it is not part of the network a gate, a rival or a traveller sees
     /// (`GameState.operatingRoutes(of:)`).
     public var isOperating: Bool { !assignedAircraft.isEmpty }
+
+    /// The fare today's passengers pay: the one they booked at.
+    public var bookedFare: Money { fareToday ?? ticketPrice }
 
     /// True if the two routes cover the same city pair in either direction.
     public func sameMarket(origin o: AirportCode, destination d: AirportCode) -> Bool {
@@ -122,27 +134,61 @@ public struct RouteStats: Equatable, Codable, Sendable {
 
 
 /// One month of a route's direct operating figures, in cents.
-/// "Direct" = revenue minus fuel, airport fees, and crew — costs that
-/// attach to specific flights. Fleet ownership and company overhead are
-/// airline-level (statements), by design.
+/// "Direct" = revenue minus fuel, airport fees, crew and passenger service —
+/// costs that attach to specific flights. Fleet ownership and company
+/// overhead are airline-level (statements), by design.
 public struct RouteMonthEconomics: Equatable, Codable, Sendable {
     public var revenueCents: Int64
     public var fuelCents: Int64
     public var feesCents: Int64
     public var crewCents: Int64
+    /// Onboard service (tier and cabin extras, per passenger). Posted per
+    /// flight, and used to be left out of the route's figures, so route
+    /// profit — the Regional gate, administration's shedding order, the
+    /// route P&L — overstated every route. 0 in older saves.
+    public var serviceCents: Int64
     public var passengers: Int64
+    /// Seats the month's departed revenue flights put on sale — the
+    /// denominator for a recent load factor (`loadFactor`), where
+    /// `RouteStats` only holds lifetime counters. 0 in older saves.
+    public var seatsFlown: Int64
 
     public init(revenueCents: Int64 = 0, fuelCents: Int64 = 0, feesCents: Int64 = 0,
-                crewCents: Int64 = 0, passengers: Int64 = 0) {
+                crewCents: Int64 = 0, serviceCents: Int64 = 0, passengers: Int64 = 0,
+                seatsFlown: Int64 = 0) {
         self.revenueCents = revenueCents
         self.fuelCents = fuelCents
         self.feesCents = feesCents
         self.crewCents = crewCents
+        self.serviceCents = serviceCents
         self.passengers = passengers
+        self.seatsFlown = seatsFlown
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case revenueCents, fuelCents, feesCents, crewCents, serviceCents, passengers, seatsFlown
+    }
+
+    // Saves from before service cost and seats were tracked have neither.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        revenueCents = try c.decode(Int64.self, forKey: .revenueCents)
+        fuelCents = try c.decode(Int64.self, forKey: .fuelCents)
+        feesCents = try c.decode(Int64.self, forKey: .feesCents)
+        crewCents = try c.decode(Int64.self, forKey: .crewCents)
+        serviceCents = try c.decodeIfPresent(Int64.self, forKey: .serviceCents) ?? 0
+        passengers = try c.decode(Int64.self, forKey: .passengers)
+        seatsFlown = try c.decodeIfPresent(Int64.self, forKey: .seatsFlown) ?? 0
     }
 
     /// Direct operating profit (costs are stored positive).
     public var directOperatingProfit: Money {
-        Money(cents: revenueCents - fuelCents - feesCents - crewCents)
+        Money(cents: revenueCents - fuelCents - feesCents - crewCents - serviceCents)
+    }
+
+    /// Passengers over seats flown this month; nil with no seats recorded
+    /// (nothing flown, or a month from a save before seats were tracked).
+    public var loadFactor: Double? {
+        seatsFlown > 0 ? Double(passengers) / Double(seatsFlown) : nil
     }
 }

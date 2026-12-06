@@ -100,7 +100,8 @@ struct SummaryModelTests {
         let costs = cards.reduce(Money.zero) {
             $0 + Money(cents: $1.thisMonthBreakdown.fuelCents
                        + $1.thisMonthBreakdown.feesCents
-                       + $1.thisMonthBreakdown.crewCents)
+                       + $1.thisMonthBreakdown.crewCents
+                       + $1.thisMonthBreakdown.serviceCents)
         }
         #expect(summary.monthToDateRevenue == revenue)
         #expect(summary.monthToDateCosts == costs)

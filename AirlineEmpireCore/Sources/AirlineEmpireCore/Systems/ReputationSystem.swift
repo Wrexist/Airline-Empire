@@ -38,8 +38,9 @@ public struct ReputationSystem: SimulationSystem {
             Reputation.drift(&airline.reputation.service,
                              toward: serviceTarget, rate: tuning.driftRate)
 
-            // Comfort: seat-weighted fleet hardware quality.
-            if let target = Self.seatWeightedComfort(of: state.fleet(of: airlineID),
+            // Comfort: seat-weighted hardware quality of the cabins
+            // passengers actually sit in.
+            if let target = Self.seatWeightedComfort(of: Self.comfortFleet(of: airlineID, state: state),
                                                     catalog: context.catalog) {
                 Reputation.drift(&airline.reputation.comfort,
                                  toward: target, rate: tuning.driftRate)
@@ -59,7 +60,9 @@ public struct ReputationSystem: SimulationSystem {
                 for route in routes {
                     let reference = DemandSystem.referenceFare(
                         distanceKm: route.distanceKm, tuning: context.catalog.tuning.demand)
-                    let ratio = route.ticketPrice.asDouble / reference
+                    // The fare today's travellers booked at: a fare raised
+                    // after the morning's bookings is met from tomorrow.
+                    let ratio = route.bookedFare.asDouble / reference
                     let passengers = Double(route.economicsThisMonth.passengers
                         + route.economicsLastMonth.passengers)
                     ratioSum += ratio
@@ -104,9 +107,17 @@ extension ReputationSystem {
         return target
     }
 
+    /// The aircraft comfort reputation is measured on: delivered and
+    /// assigned to a route. One parked premium airframe used to lift the
+    /// whole airline's comfort, and an order counted before it existed,
+    /// though no passenger sits in either.
+    public static func comfortFleet(of airline: AirlineID, state: GameState) -> [Aircraft] {
+        state.fleet(of: airline).filter { !$0.status.isOnOrder && $0.assignedRoute != nil }
+    }
+
     /// Seat-weighted cabin comfort — exactly the value the comfort component
-    /// drifts toward, and nil when nothing in the fleet can be measured
-    /// (no aircraft, or no catalog type for any of them).
+    /// drifts toward when given `comfortFleet`, and nil when nothing in the
+    /// fleet can be measured (no aircraft, or no catalog type for any of them).
     public static func seatWeightedComfort(of fleet: [Aircraft],
                                            catalog: ContentCatalog) -> Double? {
         var seatSum = 0.0

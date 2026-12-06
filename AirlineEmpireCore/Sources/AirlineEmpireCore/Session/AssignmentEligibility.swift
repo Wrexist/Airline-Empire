@@ -43,7 +43,9 @@ public struct AssignmentCandidate: Equatable, Sendable {
         case notDelivered(deliveryAt: SimTime)
         /// Already flying something else.
         case alreadyAssigned(RouteID)
-        /// The route is longer than the aeroplane can fly.
+        /// The route is longer than the aeroplane can fly — or, with the
+        /// ferry's distance, the aeroplane stands where neither end of the
+        /// route is within its range, so it could never get there.
         case beyondRange(rangeKm: Int, distanceKm: Int)
         /// One end cannot take an aircraft this size. Names which end —
         /// "this route is unsuitable" is not something a player can act on,
@@ -190,9 +192,32 @@ extension GameState {
                         spec: spec, on: route, state: self, catalog: catalog),
                     operatingMinutes: operatingWindow(for: route, catalog: catalog).minutes))
         }
+        // Within range of the route, but standing where neither end is
+        // within a ferry's reach: the scheduler could never bring it there.
+        // Reported as `beyondRange` with the ferry's distance — the shortfall
+        // is the fact the player can act on (move it nearer first), and a
+        // case of its own would break every exhaustive switch over
+        // `Blocker` in the app. The validator's code is
+        // `route.unreachableFromLocation`.
+        if !FlightSchedulingSystem.canReach(aircraft, route: route, catalog: catalog) {
+            return AssignmentCandidate(
+                aircraftID: aircraft.id, routeID: route.id,
+                blocker: .beyondRange(rangeKm: spec.rangeKm,
+                                      distanceKm: nearestEndDistanceKm(from: aircraft.location,
+                                                                       route: route,
+                                                                       catalog: catalog)))
+        }
         return AssignmentCandidate(aircraftID: aircraft.id, routeID: route.id,
                                    note: note(aircraft: aircraft, route: route,
                                               spec: spec))
+    }
+
+    /// Great-circle distance from `location` to the nearer end of `route`.
+    private func nearestEndDistanceKm(from location: AirportCode, route: Route,
+                                      catalog: ContentCatalog) -> Int {
+        [route.origin, route.destination]
+            .compactMap { catalog.distanceKm(location, $0) }
+            .min() ?? route.distanceKm
     }
 
     /// What is worth saying about a pairing Core would accept.

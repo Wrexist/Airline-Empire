@@ -40,7 +40,13 @@ public struct FleetSystem: SimulationSystem {
 
             case .active:
                 aircraft.condition = max(0, aircraft.condition - tuning.dailyConditionDecay)
-                if aircraft.condition < tuning.maintenanceConditionThreshold {
+                // Not while it is working a flight: late legs cross midnight,
+                // and a check started then ran its clock while the aircraft
+                // was still airborne and turning round, so it came out short
+                // of `maintenanceCheckDays`. It starts at the next daily tick
+                // instead; the scheduler already gives it no new flights.
+                if aircraft.condition < tuning.maintenanceConditionThreshold,
+                   aircraft.activeFlight == nil {
                     let spec = context.catalog.aircraftType(aircraft.typeCode)!
                     var cost = FleetEconomics.maintenanceCheckCost(
                         type: spec, ageYears: aircraft.ageYears, tuning: tuning)

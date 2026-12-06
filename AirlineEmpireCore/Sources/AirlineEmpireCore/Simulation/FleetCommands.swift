@@ -82,7 +82,9 @@ public struct BuyNewAircraftCommand: Command, Equatable {
     }
 
     public func validate(state: GameState, catalog: ContentCatalog) -> CommandRejection? {
-        guard state.airlines[buyer] != nil else {
+        // A collapsed airline acquires nothing (only the game-over screen
+        // stood between it and ledger postings on a dead airline).
+        guard state.airlines[buyer]?.status == .active else {
             return CommandRejection(code: "fleet.unknownAirline", message: "Unknown airline")
         }
         guard let spec = catalog.aircraftType(type) else {
@@ -132,7 +134,9 @@ public struct BuyUsedAircraftCommand: Command, Equatable {
     }
 
     public func validate(state: GameState, catalog: ContentCatalog) -> CommandRejection? {
-        guard state.airlines[buyer] != nil else {
+        // A collapsed airline acquires nothing (only the game-over screen
+        // stood between it and ledger postings on a dead airline).
+        guard state.airlines[buyer]?.status == .active else {
             return CommandRejection(code: "fleet.unknownAirline", message: "Unknown airline")
         }
         guard let spec = catalog.aircraftType(type) else {
@@ -194,7 +198,9 @@ public struct LeaseAircraftCommand: Command, Equatable {
     }
 
     public func validate(state: GameState, catalog: ContentCatalog) -> CommandRejection? {
-        guard state.airlines[lessee] != nil else {
+        // A collapsed airline acquires nothing (only the game-over screen
+        // stood between it and ledger postings on a dead airline).
+        guard state.airlines[lessee]?.status == .active else {
             return CommandRejection(code: "fleet.unknownAirline", message: "Unknown airline")
         }
         guard let spec = catalog.aircraftType(type) else {
@@ -211,10 +217,11 @@ public struct LeaseAircraftCommand: Command, Equatable {
             return CommandRejection(code: "fleet.badLeaseTerm",
                                     message: "Lease terms run \(tuning.minLeaseTermMonths)–\(tuning.maxLeaseTermMonths) months")
         }
-        // First month is due on signing.
+        // A month's rate must be on hand to sign, though signing charges
+        // only the rest of the current month (`signingCharge`).
         if state.ledger.balance(of: lessee) < spec.leaseMonthly {
             return CommandRejection(code: "fleet.insufficientFunds",
-                                    message: "First lease payment of \(spec.leaseMonthly.compact) required")
+                                    message: "A month's lease payment of \(spec.leaseMonthly.compact) required")
         }
         return nil
     }
@@ -223,19 +230,57 @@ public struct LeaseAircraftCommand: Command, Equatable {
         let spec = context.catalog.aircraftType(type)!
         let airline = state.airlines[lessee]!
         let id = state.meta.idAllocator.allocateAircraftID()
-        state.ledger.post(airline: lessee, category: .leasePayment,
-                          amount: -spec.leaseMonthly, at: context.current,
-                          memo: "Lease signing, \(spec.model)")
-        // The signing payment is the term's first month, so the monthly
-        // billing owes one fewer. Counting the full term here made a
-        // 12-month lease take 13 payments before it ran out.
+        // Leases bill by calendar month (`FleetBillingSystem`, in advance on
+        // the 1st). Signing used to charge a full month whatever the date,
+        // so a lease signed on the 31st was billed again hours later. Now
+        // signing pays for the rest of this month only, pro rata — the same
+        // arithmetic loans use — and the term's months are the full ones
+        // that follow.
+        let billingThisTick = context.previous < context.current
+            && Cadence.monthly.fires(previous: context.previous, current: context.current,
+                                     startYear: state.meta.startYear)
+        let signing = Self.signingCharge(monthlyRate: spec.leaseMonthly, at: context.current,
+                                         startYear: state.meta.startYear,
+                                         monthlyBillingDueThisTick: billingThisTick)
+        if signing.charge > .zero {
+            state.ledger.post(airline: lessee, category: .leasePayment,
+                              amount: -signing.charge, at: context.current,
+                              memo: "Lease signing, \(spec.model)")
+        }
         state.aircraft[id] = Aircraft(
             id: id, typeCode: type, owner: lessee,
             ownership: .leased(monthlyRate: spec.leaseMonthly,
-                               termMonthsRemaining: termMonths - 1),
+                               termMonthsRemaining: signing.paysFirstMonth
+                                   ? termMonths - 1 : termMonths),
             status: .active, location: airline.homeAirport,
             ageDays: 0, condition: 1.0)
         context.emit(.aircraftDelivered(id: id))
+    }
+
+    /// What signing a lease at `time` charges: the monthly rate for the part
+    /// of the current calendar month still to run, and whether that is a
+    /// whole month that counts as the term's first.
+    ///
+    /// - Signed exactly on the 1st at 00:00, between ticks (the month's
+    ///   billing has run): a full month, and it is the term's first, so a
+    ///   12-month lease is paid by the signing and eleven billings.
+    /// - Signed on that boundary tick before the billing runs
+    ///   (`monthlyBillingDueThisTick`): nothing; the billing a moment later
+    ///   charges the month.
+    /// - Otherwise: the remaining share of the month, and the term's twelve
+    ///   whole months follow it.
+    public static func signingCharge(monthlyRate: Money, at time: SimTime, startYear: Int,
+                                     monthlyBillingDueThisTick: Bool = false)
+        -> (charge: Money, paysFirstMonth: Bool) {
+        if monthlyBillingDueThisTick { return (.zero, false) }
+        let date = GameCalendar.date(at: time, startYear: startYear)
+        let monthStart = GameCalendar.time(year: date.year, month: date.month, day: 1,
+                                           startYear: startYear)
+        let monthMinutes = GameCalendar.monthLengths[date.month - 1] * GameCalendar.minutesPerDay
+        let remaining = monthMinutes - (time - monthStart).minutes
+        guard remaining < monthMinutes else { return (monthlyRate, true) }
+        return (Money(rounding: monthlyRate.asDouble * Double(remaining) / Double(monthMinutes)),
+                false)
     }
 }
 

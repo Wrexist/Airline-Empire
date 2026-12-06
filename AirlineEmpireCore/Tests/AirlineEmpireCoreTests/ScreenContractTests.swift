@@ -87,7 +87,9 @@ struct ScreenContractTests {
             // The breakdown the screen prints must reconcile exactly.
             let b = card.lastMonthBreakdown
             #expect(card.lastMonthProfit
-                == Money(cents: b.revenueCents - b.fuelCents - b.feesCents - b.crewCents))
+                == Money(cents: b.revenueCents - b.fuelCents - b.feesCents - b.crewCents
+                         - b.serviceCents))
+            #expect(b.serviceCents > 0)
             #expect(b.revenueCents > 0)
             #expect(b.fuelCents > 0 && b.crewCents > 0)
         }

@@ -49,7 +49,7 @@
 | `FoundAirlineCommand` | unique name, known home, ≥0 capital, one player airline; posts initialCapital |
 | `BuyNewAircraftCommand` | full list price on order; `ordered` until `deliveryLeadDays` pass; delivered at home base |
 | `BuyUsedAircraftCommand` | age 1–22y; deterministic used-market condition by age; immediate delivery; price = depreciation curve × condition factor |
-| `LeaseAircraftCommand` | term 6–144 months; first month due at signing; immediate delivery |
+| `LeaseAircraftCommand` | term 6–144 months; the rest of the signing month is due at signing, pro rata (a full month, counted as the term's first, when signed on the 1st); immediate delivery |
 | `SellAircraftCommand` | owned + active + unassigned only; proceeds = used price − 10% sale friction |
 | `ReturnLeasedAircraftCommand` | leased + active + unassigned; 2-month penalty while term remains; free at term end (month-to-month holdover) |
 

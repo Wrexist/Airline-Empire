@@ -89,6 +89,9 @@ public struct DemandSystem: SimulationSystem {
                 + pool.leisure * Self.share(offer: leisure[index],
                                             everyOffer: sumL, tuning: tuning)
             let pax = Int((served).rounded(.down))
+            // The day's bookings are made at today's fare, and are sold at
+            // it (`Route.fareToday`) whatever the fare becomes later today.
+            route.fareToday = route.ticketPrice
             if route.origin == from {
                 route.demandOutboundToday = pax
                 route.remainingOutboundToday = pax
@@ -157,18 +160,28 @@ public struct DemandSystem: SimulationSystem {
     /// Cabin changes on every assigned airframe contribute to the offer.
     /// Preserve the existing representative type's baseline, then weight
     /// refit improvements and fares by the seats actually offered.
+    ///
+    /// `baseline` is the seat-weighted type baseline when the route mixes
+    /// types, so a jet behind a turboprop counts at its own comfort; nil when
+    /// every airframe is one type (the representative type's baseline then
+    /// applies exactly as before).
     private static func cabinTerms(route: Route, state: GameState,
-                                   catalog: ContentCatalog) -> (yield: Double, bonus: Double) {
-        var seats = 0.0, yield = 0.0, bonus = 0.0
+                                   catalog: ContentCatalog)
+        -> (yield: Double, bonus: Double, baseline: Double?) {
+        var seats = 0.0, yield = 0.0, bonus = 0.0, baseline = 0.0
+        var types = Set<AircraftTypeCode>()
         for id in route.assignedAircraft.sorted() {
             guard let aircraft = state.aircraft[id], let spec = catalog.aircraftType(aircraft.typeCode) else { continue }
             let cabin = aircraft.cabin(for: spec)
             let count = Double(cabin.totalSeats)
             seats += count
+            types.insert(aircraft.typeCode)
             yield += count * cabin.yieldMultiplier(tuning: catalog.tuning.cabin)
             bonus += count * (aircraft.passengerComfort(for: spec, tuning: catalog.tuning.cabin) - spec.comfortBaseline)
+            baseline += count * spec.comfortBaseline
         }
-        return seats > 0 ? (yield / seats, bonus / seats) : (1, 0)
+        guard seats > 0 else { return (1, 0, nil) }
+        return (yield / seats, bonus / seats, types.count > 1 ? baseline / seats : nil)
     }
 
     private func offerQuality(route: Route, state: GameState,
@@ -186,9 +199,10 @@ public struct DemandSystem: SimulationSystem {
         /// airframes can rotate — with hard diminishing returns beyond
         /// ~4/day (docs/GAME_BALANCE.md §5 anti-frequency-spam).
         public let schedule: Double
-        /// The first assigned aircraft's cabin.
+        /// The assigned airframes' cabins, seat-weighted.
         public let comfort: Double
-        /// Completion and punctuality, from the route's own record.
+        /// Completion and punctuality, from the route's own record (the
+        /// unproven score until it has one).
         public let operations: Double
         /// The airline's blended reputation as a demand multiplier.
         public let reputation: Double
@@ -207,15 +221,23 @@ public struct DemandSystem: SimulationSystem {
         let loungeLevels = (owner?.facilities(at: route.origin).lounge ?? 0)
             + (owner?.facilities(at: route.destination).lounge ?? 0)
         let airportComfort = Double(loungeLevels) / 2 * catalog.tuning.airportServices.loungeComfortPerLevel
+        let cabin = cabinTerms(route: route, state: state, catalog: catalog)
+        // A route with no flying yet has no record: it is credited with the
+        // same unproven score the pre-flight estimate uses, not the perfect
+        // 1.0 an empty `RouteStats` reports. Closing a route with a poor
+        // record and reopening it used to restore the best operations term.
+        let operationsScore = route.stats.totalFlights == 0
+            ? Self.unprovenOperationsScore
+            : route.stats.completionRate * 0.5 + route.stats.punctuality * 0.5
         // The trips the route can actually fly, not the frequency it asks
         // for: an unflyable frequency bought schedule quality for nothing.
         return offerQualityTerms(
             spec: spec,
             roundTripsPerDay: FlightSchedulingSystem.flyableRoundTrips(
                 route: route, state: state, catalog: catalog),
-            operationsScore: route.stats.completionRate * 0.5 + route.stats.punctuality * 0.5,
+            operationsScore: operationsScore,
             reputationMultiplier: reputation, tuning: catalog.tuning.demand,
-            comfortOverride: min(1, spec.comfortBaseline + cabinTerms(route: route, state: state, catalog: catalog).bonus + airportComfort))
+            comfortOverride: min(1, (cabin.baseline ?? spec.comfortBaseline) + cabin.bonus + airportComfort))
     }
 
     /// The same four terms for a service that has not been flown yet: an

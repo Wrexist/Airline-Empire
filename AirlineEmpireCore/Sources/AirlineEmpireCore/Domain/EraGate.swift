@@ -75,7 +75,10 @@ public enum EraGate {
         // The network is what flies: a route with no aircraft served no
         // destination and touched no region, however cheaply it was opened.
         let routes = state.operatingRoutes(of: player.id)
-        let fleet = state.fleet(of: player.id)
+        // Likewise the fleet is what has been delivered: an order counted
+        // toward the International and Empire fleet sizes, and an ordered
+        // airframe "owned" an aircraft, before any of it existed.
+        let fleet = state.fleet(of: player.id).filter { !$0.status.isOnOrder }
         switch era {
         case .startup:
             return []

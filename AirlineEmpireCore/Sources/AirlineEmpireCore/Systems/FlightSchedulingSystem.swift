@@ -19,26 +19,30 @@ public struct FlightSchedulingSystem: SimulationSystem {
 
         for routeID in state.orderedRouteIDs {
             let route = state.routes[routeID]!
-            guard let spec = routeAircraftSpec(route, state: state, catalog: context.catalog)
-            else { continue }
-
-            let flightMinutes = Self.flightMinutes(distanceKm: route.distanceKm,
-                                                   cruiseSpeedKmh: spec.cruiseSpeedKmh,
-                                                   overheadMinutes: ops.flightOverheadMinutes)
-            // The turnaround flight operations will hold the aircraft for,
-            // and the day its crews work: a crew base stretches it.
-            let turnaround = state.turnaroundMinutes(spec: spec, airline: route.airline)
             let window = state.operatingWindow(for: route, catalog: context.catalog)
-            let roundTripBlock = 2 * (flightMinutes + turnaround)
 
-            // Aircraft able to fly today, in deterministic order.
-            var usable: [AircraftID] = []
+            // Aircraft able to fly today, in deterministic order, each timed
+            // by its own type: block time, turnaround (a crew base stretches
+            // the day its crews work) and how many rotations fit the window.
+            // A mixed-type route used to time every airframe by its first
+            // aircraft, so a jet behind a turboprop flew — and paid crews
+            // for — turboprop block times, and the reverse paid too little.
+            var usable: [Rotation] = []
             for aircraftID in route.assignedAircraft.sorted() {
                 guard let aircraft = state.aircraft[aircraftID],
+                      let spec = context.catalog.aircraftType(aircraft.typeCode),
                       Self.fliesToday(aircraft, fleet: context.catalog.tuning.fleet, now: state.clock.now)
                 else { continue }
                 if aircraft.location == route.origin || aircraft.location == route.destination {
-                    usable.append(aircraftID)
+                    let flightMinutes = Self.flightMinutes(distanceKm: route.distanceKm,
+                                                           cruiseSpeedKmh: spec.cruiseSpeedKmh,
+                                                           overheadMinutes: ops.flightOverheadMinutes)
+                    let turnaround = state.turnaroundMinutes(spec: spec, airline: route.airline)
+                    usable.append(Rotation(
+                        aircraft: aircraftID, flightMinutes: flightMinutes, turnaround: turnaround,
+                        capacity: Self.roundTripsPerAircraftPerDay(
+                            distanceKm: route.distanceKm, spec: spec, ops: ops,
+                            operatingMinutes: window.minutes, turnaroundMinutes: turnaround)))
                 } else if aircraft.activeFlight == nil,
                           !hasPendingFlight(aircraftID, state: state) {
                     // Reposition with a real ferry flight to the route.
@@ -49,21 +53,26 @@ public struct FlightSchedulingSystem: SimulationSystem {
             }
             guard !usable.isEmpty else { continue }
 
-            let capacityPerAircraft = Self.roundTripsPerAircraftPerDay(
-                distanceKm: route.distanceKm, spec: spec, ops: ops,
-                operatingMinutes: window.minutes, turnaroundMinutes: turnaround)
-            let totalTrips = min(route.dailyRoundTrips, capacityPerAircraft * usable.count)
+            // Round-robin trips across aircraft, each capped at what its own
+            // type can rotate; back-to-back rotations from the start of the
+            // operating day. With one type this is the plain round-robin.
+            let totalTrips = min(route.dailyRoundTrips, usable.reduce(0) { $0 + $1.capacity })
             guard totalTrips > 0 else { continue }
-
-            // Round-robin trips across aircraft; back-to-back rotations from
-            // the start of the operating day.
-            var tripsFor: [AircraftID: Int] = [:]
-            for trip in 0..<totalTrips {
-                let aircraftID = usable[trip % usable.count]
-                tripsFor[aircraftID, default: 0] += 1
+            var tripsFor = [Int](repeating: 0, count: usable.count)
+            var assigned = 0
+            while assigned < totalTrips {
+                for index in usable.indices where assigned < totalTrips
+                    && tripsFor[index] < usable[index].capacity {
+                    tripsFor[index] += 1
+                    assigned += 1
+                }
             }
-            for aircraftID in usable {
-                guard let trips = tripsFor[aircraftID] else { continue }
+            for (index, rotation) in usable.enumerated() {
+                let trips = tripsFor[index]
+                guard trips > 0 else { continue }
+                let aircraftID = rotation.aircraft
+                let flightMinutes = rotation.flightMinutes
+                let roundTripBlock = 2 * (flightMinutes + rotation.turnaround)
                 // The day starts where the aircraft will be, not where it
                 // stands at midnight. A full day of back-to-back rotations
                 // ends after midnight — each leg boards on the tick its
@@ -86,11 +95,20 @@ public struct FlightSchedulingSystem: SimulationSystem {
                                flightMinutes: flightMinutes, state: &state)
                     makeFlight(route: route, aircraft: aircraftID, from: firstTo,
                                to: firstFrom,
-                               departure: base + .minutes(flightMinutes + turnaround),
+                               departure: base + .minutes(flightMinutes + rotation.turnaround),
                                flightMinutes: flightMinutes, state: &state)
                 }
             }
         }
+    }
+
+    /// One airframe's day on a route, timed by its own type.
+    private struct Rotation {
+        let aircraft: AircraftID
+        let flightMinutes: Int64
+        let turnaround: Int64
+        /// Round trips this airframe can fly in the route's window.
+        let capacity: Int
     }
 
     /// How many round trips one airframe of `spec` can fly on a route of this
@@ -143,16 +161,15 @@ public struct FlightSchedulingSystem: SimulationSystem {
 
     /// Round trips per day a route's assigned airframes can fly at most,
     /// whatever its frequency: every assigned airframe not still on order,
-    /// at `update`'s per-aircraft capacity — timed, as `update` times it, by
-    /// the route's first assigned aircraft's type in the route's operating
-    /// window. Zero with nothing assigned.
+    /// each at its own type's capacity in the route's operating window — the
+    /// sum `update` caps the day with. Zero with nothing assigned.
     public static func rotationCapacity(route: Route, state: GameState,
                                         catalog: ContentCatalog) -> Int {
-        let assigned = route.assignedAircraft.sorted().compactMap { state.aircraft[$0] }
-        guard let first = assigned.first,
-              let spec = catalog.aircraftType(first.typeCode) else { return 0 }
-        let airframes = assigned.filter { !$0.status.isOnOrder }.count
-        return roundTripsPerDay(spec: spec, on: route, state: state, catalog: catalog) * airframes
+        route.assignedAircraft.sorted().reduce(0) { total, id in
+            guard let aircraft = state.aircraft[id], !aircraft.status.isOnOrder,
+                  let spec = catalog.aircraftType(aircraft.typeCode) else { return total }
+            return total + roundTripsPerDay(spec: spec, on: route, state: state, catalog: catalog)
+        }
     }
 
     /// The round trips a route actually offers a day: its frequency, capped
@@ -225,19 +242,6 @@ public struct FlightSchedulingSystem: SimulationSystem {
         Int64((Double(distanceKm) / Double(cruiseSpeedKmh) * 60).rounded()) + overheadMinutes
     }
 
-    /// The spec used for route timing: the first assigned aircraft's type
-    /// (mixed-type routes time to their first aircraft; refinement tracked
-    /// for Phase 7+ if mixed fleets prove common).
-    private func routeAircraftSpec(_ route: Route, state: GameState,
-                                   catalog: ContentCatalog) -> AircraftTypeSpec? {
-        for aircraftID in route.assignedAircraft.sorted() {
-            if let aircraft = state.aircraft[aircraftID] {
-                return catalog.aircraftType(aircraft.typeCode)
-            }
-        }
-        return nil
-    }
-
     private func hasPendingFlight(_ aircraftID: AircraftID, state: GameState) -> Bool {
         state.flights.values.contains { $0.aircraft == aircraftID }
     }
@@ -266,16 +270,9 @@ public struct FlightSchedulingSystem: SimulationSystem {
                                state: inout GameState, context: SimContext) {
         let aircraft = state.aircraft[aircraftID]!
         guard let spec = context.catalog.aircraftType(aircraft.typeCode),
-              let from = context.catalog.airport(aircraft.location) else { return }
-        var nearest: (airport: AirportCode, distanceKm: Int)?
-        for end in [route.origin, route.destination] {
-            guard let airport = context.catalog.airport(end) else { continue }
-            let distance = Geo.distanceKm(from: from.coordinate, to: airport.coordinate)
-            guard distance <= spec.rangeKm else { continue }
-            if let best = nearest, best.distanceKm <= distance { continue }
-            nearest = (end, distance)
-        }
-        guard let target = nearest else { return } // neither end in range; stays put
+              let target = Self.ferryTarget(for: aircraft, route: route,
+                                            catalog: context.catalog)
+        else { return } // neither end in range: assignment refuses this now
         let minutes = Self.flightMinutes(distanceKm: target.distanceKm,
                                          cruiseSpeedKmh: spec.cruiseSpeedKmh,
                                          overheadMinutes: ops.flightOverheadMinutes)
@@ -285,6 +282,36 @@ public struct FlightSchedulingSystem: SimulationSystem {
             from: aircraft.location, to: target.airport, distanceKm: target.distanceKm,
             flightMinutes: minutes,
             scheduledDeparture: dayStart + .minutes(ops.operatingDayStartMinute))
+    }
+
+    /// The end of `route` an aircraft standing away from it would ferry to:
+    /// the nearer end within its own type's range (the origin on a tie), and
+    /// the ferry's length. Nil when neither end is in range — such an
+    /// aircraft can never reach the route, and `AssignAircraftToRouteCommand`
+    /// refuses it (`route.unreachableFromLocation`); before, it was accepted,
+    /// never flew, billed its lease, payroll and checks, and still counted
+    /// toward the route's capacity and demand.
+    public static func ferryTarget(for aircraft: Aircraft, route: Route,
+                                   catalog: ContentCatalog) -> (airport: AirportCode, distanceKm: Int)? {
+        guard let spec = catalog.aircraftType(aircraft.typeCode),
+              let from = catalog.airport(aircraft.location) else { return nil }
+        var nearest: (airport: AirportCode, distanceKm: Int)?
+        for end in [route.origin, route.destination] {
+            guard let airport = catalog.airport(end) else { continue }
+            let distance = Geo.distanceKm(from: from.coordinate, to: airport.coordinate)
+            guard distance <= spec.rangeKm else { continue }
+            if let best = nearest, best.distanceKm <= distance { continue }
+            nearest = (end, distance)
+        }
+        return nearest
+    }
+
+    /// Whether an aircraft can get to `route` from where it stands: it is at
+    /// either end already, or one end is within a ferry's range.
+    public static func canReach(_ aircraft: Aircraft, route: Route,
+                                catalog: ContentCatalog) -> Bool {
+        route.servesAirport(aircraft.location)
+            || ferryTarget(for: aircraft, route: route, catalog: catalog) != nil
     }
 
     private func makeFlight(route: Route, aircraft: AircraftID, from: AirportCode,
