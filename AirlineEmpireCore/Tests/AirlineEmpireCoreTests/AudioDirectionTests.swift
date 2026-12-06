@@ -549,12 +549,18 @@ struct AudioDirectionTests {
         // Exactly what `loadGame` does: a fresh session over a restored state.
         let reloaded = GameSession(state: played, systems: GamePipeline.standard(),
                                    catalog: catalog)
-        var received: [SimEvent] = []
         let stream = await reloaded.events(playerFeedOnly: true)
-        let task = Task { for await event in stream { received.append(event) } }
+        // The task owns what it collects and hands it back, instead of
+        // appending to a captured `var` (a data race Swift 6.2 rejects).
+        let task = Task {
+            var received: [SimEvent] = []
+            for await event in stream { received.append(event) }
+            return received
+        }
         // Give the stream a chance to deliver anything it intended to.
         await reloaded.advance(ticks: 0)
         task.cancel()
+        let received = await task.value
         #expect(received.isEmpty)
     }
 }
