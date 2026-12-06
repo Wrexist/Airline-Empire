@@ -9,9 +9,13 @@ import AirlineEmpireCore
 
 /// Plays haptics, with the generators kept alive rather than built per event.
 ///
-/// `UIFeedbackGenerator` needs `prepare()` to be worth anything: a generator
-/// created at the moment of use fires late, which feels like lag rather than
-/// like feedback.
+/// A generator created at the moment of use fires late, which feels like lag
+/// rather than like feedback; `prepare()` is what warms the Taptic Engine.
+/// That warmth lasts only a few seconds, though, so preparing every generator
+/// once when the scene became active bought nothing for a cue a minute later
+/// (SHELL-10). Each generator is re-prepared right after it fires instead:
+/// haptic cues come in runs — a stepper, a burst of landings — and the next
+/// one of a run is the one most likely to be close behind.
 @MainActor
 final class HapticEngine {
     #if canImport(UIKit)
@@ -22,26 +26,30 @@ final class HapticEngine {
     private let notice = UINotificationFeedbackGenerator()
     #endif
 
-    func prepare() {
-        #if canImport(UIKit)
-        selection.prepare()
-        light.prepare()
-        medium.prepare()
-        heavy.prepare()
-        notice.prepare()
-        #endif
-    }
-
     func play(_ style: HapticStyle) {
         #if canImport(UIKit)
         switch style {
-        case .selection: selection.selectionChanged()
-        case .light: light.impactOccurred()
-        case .medium: medium.impactOccurred()
-        case .heavy: heavy.impactOccurred()
-        case .success: notice.notificationOccurred(.success)
-        case .warning: notice.notificationOccurred(.warning)
-        case .error: notice.notificationOccurred(.error)
+        case .selection:
+            selection.selectionChanged()
+            selection.prepare()
+        case .light:
+            light.impactOccurred()
+            light.prepare()
+        case .medium:
+            medium.impactOccurred()
+            medium.prepare()
+        case .heavy:
+            heavy.impactOccurred()
+            heavy.prepare()
+        case .success:
+            notice.notificationOccurred(.success)
+            notice.prepare()
+        case .warning:
+            notice.notificationOccurred(.warning)
+            notice.prepare()
+        case .error:
+            notice.notificationOccurred(.error)
+            notice.prepare()
         }
         #endif
     }

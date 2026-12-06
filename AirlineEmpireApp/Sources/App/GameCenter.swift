@@ -175,17 +175,40 @@ final class GameCenter {
     /// Submits the recorded scores. Called when the app leaves the
     /// foreground rather than per tick: a leaderboard is a standing, and one
     /// submission per session is plenty for a number that only ever grows.
+    ///
+    /// The submission is made as the app goes to the background, so it runs
+    /// under a background task: without one the process could be suspended
+    /// before the network calls finished, and the scores waited for the next
+    /// session to be sent (SHELL-11).
     func submitScores() {
         guard isSignedIn, !latestScores.isEmpty else { return }
         let player = GKLocalPlayer.local
         let scores = latestScores
+        // A newer submission carries the same or later scores, so it takes
+        // over from one still running rather than stacking a second task.
+        endScoreSubmission()
+        scoreSubmission = UIApplication.shared.beginBackgroundTask(withName: "Submit scores") {
+            // UIKit calls the expiration handler on the main thread.
+            MainActor.assumeIsolated { self.endScoreSubmission() }
+        }
+        let submission = scoreSubmission
         Task { @MainActor in
             for (board, value) in scores where value > 0 {
                 try? await GKLeaderboard.submitScore(
                     value, context: 0, player: player,
                     leaderboardIDs: [board.id])
             }
+            if self.scoreSubmission == submission { self.endScoreSubmission() }
         }
+    }
+
+    /// The background time `submitScores` holds, if it holds any.
+    @ObservationIgnored private var scoreSubmission: UIBackgroundTaskIdentifier = .invalid
+
+    private func endScoreSubmission() {
+        guard scoreSubmission != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(scoreSubmission)
+        scoreSubmission = .invalid
     }
 
     // MARK: - Presentation

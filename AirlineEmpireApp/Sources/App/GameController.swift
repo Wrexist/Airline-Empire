@@ -23,6 +23,11 @@ final class GameController {
     /// starts in) did not appear on the map until time ran.
     private(set) var mapRevision: UInt64 = 0
     private(set) var catalog: ContentCatalog?
+    /// Game Center's view of progress: `GameCenterCatalog.fingerprint` of
+    /// the published progression, assigned only when it changes. The app
+    /// scene observes this rather than `snapshot`, which it would otherwise
+    /// re-evaluate its whole body for, several times a second (SHELL-11).
+    private(set) var progressionFingerprint: Int?
     private(set) var recentEvents: [SimEvent] = []
     private(set) var speed: SimSpeed = .paused
     struct MapRouteRequest: Equatable {
@@ -39,7 +44,15 @@ final class GameController {
     }
     var hubRequest: HubRequest?
 
+    /// Asks the shell to present the hub. The hub is iOS 18 only and the app
+    /// still runs on 17 (HUB-08): every caller checks today, but a request
+    /// that slipped through would raise an empty full-screen cover with no
+    /// way out, so the request itself refuses rather than trusting callers.
+    /// A runtime check rather than `@available`: `AwayReportView` makes its
+    /// availability check one call up, in a helper the annotation would turn
+    /// into a compile error.
     func openHub(_ airport: AirportCode) {
+        guard #available(iOS 18.0, *) else { return }
         hubRequest = HubRequest(airport: airport)
     }
 
@@ -118,8 +131,16 @@ final class GameController {
         self.savesDirectory = savesDirectory
         #endif
         let preferences = Preferences()
+        let feedback = Feedback(preferences: preferences)
+        // A setting takes effect on the sound already playing the moment it
+        // changes, from the one place every audio setting is written. It was
+        // eight `onChange`s on a Settings `List` section, whose rows — and so
+        // whose modifiers — exist only while scrolled into view (MGMT-06).
+        preferences.onAudioSettingsChanged = { [weak feedback] in
+            feedback?.settingsChanged()
+        }
         self.preferences = preferences
-        self.feedback = Feedback(preferences: preferences)
+        self.feedback = feedback
     }
 
 
@@ -468,6 +489,17 @@ final class GameController {
                 let ceiling = eraCeiling
                 Task { await session.setProgressionCeiling(ceiling) }
             }
+            // The ceiling is an input to the derived models — the map's
+            // recommendation filter, the next move, the aircraft market's
+            // era — but `refresh` only invalidates when the tick or the event
+            // count moves. A paused game, which is how every game starts and
+            // loads, kept serving the old tier's advice to a player who had
+            // just bought Pro (SHELL-02).
+            invalidateCaches()
+            cachedRecommendationAirports = nil
+            mapRevision &+= 1
+            airportInvestmentRevision &+= 1
+            passengerExperienceRevision &+= 1
             if let snapshot { checkEraCeiling(snapshot) }
         }
     }
@@ -891,6 +923,12 @@ final class GameController {
     /// (tasks/BUGS.md BUG-003).
     func quitToMenu() {
         mapRouteRequest = nil
+        // Per-game presentation state, like the map request above. A cover
+        // torn down with its shell (the airline collapsing under an open hub)
+        // does not reliably write nil back through its binding, and the next
+        // airline's shell then opened straight into the old airport's hub —
+        // and held back its own away report while it did (SHELL-01).
+        hubRequest = nil
         pumpTask?.cancel()
         pumpTask = nil
         isPumping = false
@@ -903,6 +941,7 @@ final class GameController {
         sessionCheckpoint = nil
         saveManager = nil
         snapshot = nil
+        progressionFingerprint = nil
         catalog = nil
         recentEvents = []
         speed = .paused
@@ -1130,13 +1169,41 @@ final class GameController {
         return event.at > after && (quietEventsUntil.map { event.at <= $0 } ?? true)
     }
 
+    /// Whether the scene is active, as the scene-phase handler last said.
+    ///
+    /// The async tails of founding and loading start the pump themselves
+    /// (BUG-040), and used to do it whatever the phase: a player who left
+    /// during a long load's catch-up came back to a world that had been
+    /// running in the background. `setPumping` now asks this as well, so a
+    /// tail that finishes in the background leaves the clock stopped and the
+    /// return to `.active` starts it (SHELL-05). True until told otherwise,
+    /// so a controller with no scene (the unit tests) still runs.
+    @ObservationIgnored private var isSceneActive = true
+
+    /// The scene-phase handler's entry point: records the phase, then starts
+    /// or stops the pump to match.
+    func setSceneActive(_ active: Bool) {
+        isSceneActive = active
+        setPumping(active)
+    }
+
+    /// The most real time one pump step may hand the simulation.
+    ///
+    /// The pump wakes every 250 ms, so this is never reached while the app is
+    /// running. `ContinuousClock` counts device sleep, though, and the first
+    /// wake after a suspension could otherwise feed hours of absence at the
+    /// chosen speed — around the capped catch-up, which is the one path that
+    /// is meant to account for time away (SHELL-05).
+    private static let maxPumpStepSeconds: Double = 1
+
     /// Runs while the scene is active: feeds elapsed real time to the
     /// session ~4×/second and refreshes the snapshot.
     func setPumping(_ active: Bool) {
         pumpTask?.cancel()
         pumpTask = nil
-        isPumping = active && session != nil
-        guard active, session != nil else { return }
+        let run = active && isSceneActive && session != nil
+        isPumping = run
+        guard run else { return }
         // Prediction restarts from now, not from the publish before the
         // pause (see `predictedGameMinutes`).
         publishedAt = Date()
@@ -1144,13 +1211,17 @@ final class GameController {
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
+                // `try?` swallows the cancellation, so a cancelled loop used
+                // to run one more pump and refresh on every `.inactive`,
+                // every save-and-quit and every restart of the pump.
+                guard !Task.isCancelled else { return }
                 guard let self, let session = self.session else { return }
                 let now = ContinuousClock.now
                 let elapsed = last.duration(to: now)
                 last = now
                 let seconds = Double(elapsed.components.seconds)
                     + Double(elapsed.components.attoseconds) / 1e18
-                _ = await session.pump(elapsedSeconds: seconds)
+                _ = await session.pump(elapsedSeconds: min(seconds, Self.maxPumpStepSeconds))
                 await self.refresh()
             }
         }
@@ -1175,12 +1246,30 @@ final class GameController {
             ?? command.validate(state: snapshot, catalog: catalog)
     }
 
+    /// What `submit` returns when there is no game to submit to.
+    static let noGameRejection = CommandRejection(
+        code: "game.noSession",
+        message: "No airline is open right now. Open one from the menu and try again.")
+
     /// Submits a command. Returns the rejection if the command could not even
     /// be attempted, so a sheet can stay open and explain itself rather than
     /// dismissing into an alert the player may never see.
+    ///
+    /// Nil means "attempted": the command was handed to the session, and its
+    /// refusal, if any, arrives through `lastRejection`. Screens that wait
+    /// for one of the two treat nil as a promise, so nil is never returned
+    /// for a command that went nowhere (APP-OPS-06).
     @discardableResult
     func submit(_ command: any Command) -> CommandRejection? {
-        guard let session else { return nil }
+        // Not attempted, and said so. This used to be nil — "submitted" — and
+        // a sheet that outlived its game waited, disabled, for a result that
+        // could never come. Not raised through `reject`: there is no game to
+        // make a sound in or an alert to belong to.
+        guard let session else { return Self.noGameRejection }
+        // A new attempt starts from no refusal. A screen waits for a change
+        // in `lastRejection`, and one that equalled a refusal nobody cleared
+        // (an alert cannot present over a sheet) was no change at all.
+        if lastRejection != nil { lastRejection = nil }
         if let rejection = precheck(command) {
             reject(rejection)
             return rejection
@@ -1424,6 +1513,8 @@ final class GameController {
             }
             checkEraCeiling(state)
             checkSolvency(state)
+            let fingerprint = GameCenterCatalog.fingerprint(of: state.progression)
+            if fingerprint != progressionFingerprint { progressionFingerprint = fingerprint }
         }
         publishAudio(state)
     }
@@ -1535,6 +1626,11 @@ final class GameController {
 /// auto-pause, which `docs/CORE_LOOP.md` §2 specifies as settable. These are
 /// deliberately few: each one is a real choice, and defaults are what a first
 /// session should want.
+///
+/// Main-actor, like every reader it has: the views, the controller and the
+/// audio facade. That is what lets a setting change call straight into
+/// `Feedback` (`onAudioSettingsChanged`) without an actor hop.
+@MainActor
 @Observable
 final class Preferences {
     private enum Key {
@@ -1595,11 +1691,18 @@ final class Preferences {
     /// The resolved settings, for anything that needs to ask about gain.
     var audio: AudioSettings { audioSettings }
 
+    /// Told after every audio setting is written. `GameController` points
+    /// it at `Feedback.settingsChanged`, so a toggle reaches the sound already
+    /// playing however the setting was changed — not only while a particular
+    /// Settings row happens to be on screen (MGMT-06).
+    @ObservationIgnored var onAudioSettingsChanged: (() -> Void)?
+
     private func mutateAudio(_ change: (inout AudioSettings) -> Void) {
         var next = audioSettings
         change(&next)
         audioSettings = next
         next.write(to: DefaultsStore(defaults: defaults))
+        onAudioSettingsChanged?()
     }
 
     var masterVolume: Double {

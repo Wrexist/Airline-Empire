@@ -19,7 +19,7 @@ import AirlineEmpireCore
 final class Feedback {
 
     private let preferences: Preferences
-    @ObservationIgnored private let audio = AudioEngine()
+    @ObservationIgnored private let audio: any AudioOutput
     @ObservationIgnored private let haptics = HapticEngine()
 
     /// Core's policy, one per game. Nil between games — which is precisely
@@ -43,19 +43,28 @@ final class Feedback {
     /// heard; that still needs a person and a device.
     var engineIsRunning: Bool { audio.isRunning }
 
-    init(preferences: Preferences) {
+    convenience init(preferences: Preferences) {
+        self.init(preferences: preferences, audio: AudioEngine())
+    }
+
+    /// `audio` is the seam the facade tests replace; the app always passes
+    /// the real engine, through the initialiser above.
+    init(preferences: Preferences, audio: any AudioOutput) {
         self.preferences = preferences
+        self.audio = audio
         // A headset connecting restarts the engine behind the facade's back;
         // the continuous layers have to be re-derived exactly as they are
         // after a return from the background.
-        audio.onSystemRestart = { [weak self] in self?.forgetContinuousLayers() }
+        audio.onSystemRestart = { [weak self] in self?.audioSystemDidRestart() }
     }
 
     // MARK: - Lifecycle
 
-    func prepare() {
-        audio.prepare()
-        haptics.prepare()
+    func prepare() async {
+        await audio.prepare()
+        // The scene changed phase while the buffers decoded; the next
+        // `.active` prepares again, and nothing should start for this one.
+        guard !Task.isCancelled else { return }
         // A player who muted everything should not pay for a running engine
         // on every launch and foreground; `settingsChanged` was the only
         // place that idled it.
@@ -66,9 +75,33 @@ final class Feedback {
         audio.suspend()
     }
 
+    /// The return from a real background. The engine was suspended on the
+    /// way out, so it restarts and the layers are re-derived. An engine that
+    /// is still running was never suspended, and restarting it re-activated
+    /// the audio session — blocking IPC on the main thread — and replayed
+    /// every voice for nothing (SHELL-08).
     func applicationWillEnterForeground() {
+        guard !audio.isRunning else { return }
         if !preferences.audio.isSilent { audio.resume() }
         forgetContinuousLayers()
+    }
+
+    /// The system stopped the engine and it came back (AirPods in or out, an
+    /// interruption that ended). The facade forgets what it believed was
+    /// sounding, so the next re-derive asks again. In a game that is the
+    /// next snapshot, a quarter of a second away; on the menu there is no
+    /// snapshot, nothing re-derived, and the menu music stayed silent until
+    /// the scene left and came back (SHELL-03) — so the menu asks here.
+    func audioSystemDidRestart() {
+        forgetContinuousLayers()
+        if isMenuSoundscape { replayMenuSoundscape() }
+    }
+
+    /// Whether the last soundscape asked for was the menu's: no game state.
+    @ObservationIgnored private var isMenuSoundscape = false
+
+    private func replayMenuSoundscape() {
+        updateSoundscape(state: nil, speed: .paused, stage: .healthy)
     }
 
     /// Both continuous layers were torn down — on the way into the
@@ -87,6 +120,7 @@ final class Feedback {
     func beginSession(state: GameState) {
         audio.stopAll()
         director = AudioDirector(state: state)
+        isMenuSoundscape = false
         // Every continuous piece of state resets with the game. Without this
         // a new airline inherits the last one's bed level and music state.
         lastMix = nil
@@ -217,6 +251,7 @@ final class Feedback {
     /// the same instant.
     func updateSoundscape(state: GameState?, speed: SimSpeed,
                           stage: SolvencyModel.Stage) {
+        isMenuSoundscape = state == nil
         applyAmbience(state: state, speed: speed, stage: stage)
         applyMusic(hasGame: state != nil, speed: speed, stage: stage)
     }
@@ -241,9 +276,9 @@ final class Feedback {
                                   speed: speed, hasSelection: hasSelection,
                                   stage: stage)
         guard mix != lastMix else { return }
-        lastMix = mix
         guard let bed = mix.bed else {
             audio.stopAmbience()
+            lastMix = mix
             return
         }
         // Movement rides on top of level rather than replacing it: a busy
@@ -251,7 +286,11 @@ final class Feedback {
         // itself getting louder. The 0.3 floor is what stops a paused, empty
         // early game from being literally inaudible.
         let gain = ambienceGain * mix.level * (0.3 + 0.7 * mix.movement)
-        audio.startAmbience(bed, gain: Float(gain))
+        // Remembered only once the engine has taken it. While the engine is
+        // down — an interruption whose end never arrived, a session that
+        // would not configure — `startAmbience` does nothing, and a facade
+        // that recorded the mix anyway never asked again (SHELL-09).
+        if audio.startAmbience(bed, gain: Float(gain)) { lastMix = mix }
     }
 
     private func applyMusic(hasGame: Bool, speed: SimSpeed,
@@ -286,17 +325,19 @@ final class Feedback {
             // more importantly, it is a call into the fade machinery four
             // times a second for no reason — so it happens only when the
             // level actually moved (BUG-018).
-            if gain != lastMusicGain {
+            if gain != lastMusicGain, audio.setMusic(track, gain: gain, fade: 0) {
                 lastMusicGain = gain
-                audio.setMusic(track, gain: gain, fade: 0)
             }
             return
         }
         let fade = musicState.crossfadeSeconds(to: next)
+        // Committed only if the engine carried it out, for the reason
+        // `applyAmbience` gives: a state recorded for a call that was dropped
+        // is a state the facade never asks for again (SHELL-09).
+        guard audio.setMusic(track, gain: gain, fade: fade) else { return }
         musicState = next
         lastMusicGain = gain
         audioHasMusic = true
-        audio.setMusic(track, gain: gain, fade: fade)
     }
 
     @ObservationIgnored private var audioHasMusic = false
@@ -326,6 +367,9 @@ final class Feedback {
         // engine is not free. Muting the game should cost nothing rather than
         // merely produce nothing.
         audio.setActive(!settings.isSilent)
+        // In a game the next snapshot re-derives; the menu has none, so
+        // music switched back on there would otherwise wait for a scene change.
+        if isMenuSoundscape { replayMenuSoundscape() }
     }
 }
 
