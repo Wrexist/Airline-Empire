@@ -126,6 +126,7 @@ struct ProSection: View {
         Section("Airline Empire Pro") {
             if entitlements.isPro {
                 status
+                switchToLifetime
             } else {
                 Button {
                     entitlements.present(.direct)
@@ -138,6 +139,16 @@ struct ProSection: View {
                      + "Pro opens the rest of the world.")
                     .font(.caption)
                     .foregroundStyle(AETheme.mutedText)
+
+                if let tier = entitlements.billingIssue {
+                    // Lapsed by a failed payment, not by choice: the way back
+                    // is the payment method, through the button below.
+                    Text("Apple couldn't renew \(tier.displayName). Update your "
+                         + "payment method in Manage subscription to restore access.")
+                        .font(.caption)
+                        .foregroundStyle(AETheme.mutedText)
+                        .accessibilityIdentifier("ae-settings-billing-issue")
+                }
             }
 
             Button {
@@ -148,7 +159,10 @@ struct ProSection: View {
             .disabled(entitlements.isPurchasing)
             .accessibilityIdentifier("ae-settings-restore")
 
-            if entitlements.entitlement.grantedBy?.isSubscription == true {
+            // Whenever the player has a plan of their own that Apple bills —
+            // including under Lifetime, and in billing retry once the game
+            // has re-locked — not only when a subscription is what grants Pro.
+            if entitlements.activeSubscription != nil || entitlements.billingIssue != nil {
                 // Apple's own sheet, inside the game, rather than a paragraph
                 // explaining where Settings keeps subscriptions. Apple asks
                 // for the path to be obvious; this is the shortest one. It
@@ -194,16 +208,60 @@ struct ProSection: View {
         .accessibilityIdentifier("ae-settings-pro-active")
     }
 
+    /// A subscriber's way to the escape hatch. The paywall never opens for
+    /// a Pro player, and Apple's own sheet only crossgrades within the
+    /// subscription group, so without this row a weekly subscriber had no
+    /// way to buy Lifetime at all. The caption says plainly that the
+    /// subscription keeps billing until cancelled: buying Lifetime does not
+    /// stop it, and the status line then offers the way to.
+    @ViewBuilder
+    private var switchToLifetime: some View {
+        if entitlements.entitlement.grantedBy?.isSubscription == true,
+           let price = entitlements.displayPrice(.lifetime) {
+            VStack(alignment: .leading, spacing: 2) {
+                Button {
+                    Task { await entitlements.purchase(.lifetime) }
+                } label: {
+                    Label("Switch to Lifetime — \(price)", systemImage: "infinity")
+                }
+                .disabled(entitlements.isPurchasing)
+                .accessibilityIdentifier("ae-settings-switch-lifetime")
+                Text("One payment, yours permanently. Your subscription keeps "
+                     + "renewing until you cancel it in Manage subscription.")
+                    .font(.caption)
+                    .foregroundStyle(AETheme.mutedText)
+            }
+        }
+    }
+
     /// What the player's own subscription is doing, stated rather than left
     /// to be discovered when the game re-locks.
     private var statusDetail: String {
         let entitlement = entitlements.entitlement
         if entitlement.grantedBy == .lifetime {
+            // Lifetime and a renewing plan can coexist (bought on another
+            // device, or Lifetime shared by Family Sharing). "Nothing
+            // renews" was false for them, and the plan buys nothing more.
+            if let plan = entitlements.activeSubscription, plan.willRenew,
+               let tier = plan.grantedBy, let renews = plan.expiresAt {
+                let date = renews.formatted(date: .abbreviated, time: .omitted)
+                return "Yours permanently. You also have \(tier.displayName) "
+                    + "renewing \(date) — you don't need it with Lifetime."
+            }
             return "Yours permanently. Nothing renews."
         }
+        if entitlement.unconfirmedRenewalUntil != nil {
+            return "Renewal not confirmed yet. Pro stays unlocked while you're "
+                + "offline; connect to the internet to confirm it."
+        }
         if entitlement.isInBillingRetry {
-            return "A renewal payment did not go through. Your game is still "
-                + "unlocked until the billing grace period ends."
+            guard let grace = entitlement.gracePeriodExpiresAt else {
+                return "A renewal payment did not go through. Your game is still "
+                    + "unlocked until the billing grace period ends."
+            }
+            let date = grace.formatted(date: .abbreviated, time: .omitted)
+            return "A renewal payment did not go through. Your game stays "
+                + "unlocked until \(date). Update your payment method in Manage subscription."
         }
         guard let expires = entitlement.expiresAt else { return "Active." }
         let date = expires.formatted(date: .abbreviated, time: .omitted)
