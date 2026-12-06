@@ -16,7 +16,10 @@ final class MapCameraTests: XCTestCase {
         let projector = MapProjector(zoom: camera.liveZoom,
             center: camera.liveCenter(size: viewport.size), size: viewport.size)
         for point in points {
-            let screen = projector.project(MapPoint(x: Double(point.x), y: Double(point.y)))
+            // The copy nearest the camera: a network framed across the
+            // dateline is drawn partly one world east of its raw x.
+            let x = MapMath.nearestCopy(of: Double(point.x), to: Double(projector.center.x))
+            let screen = projector.project(MapPoint(x: x, y: Double(point.y)))
             XCTAssertTrue(viewport.usable.insetBy(dx: -1, dy: -1).contains(screen),
                           "Airport \(point) projects to \(screen), outside \(viewport.usable)", file: file, line: line)
         }
@@ -149,5 +152,106 @@ final class MapCameraTests: XCTestCase {
         XCTAssertEqual(start.y, visible.y, accuracy: 0.00001)
         XCTAssertNil(camera.followed)
         XCTAssertTrue(camera.isMoving)
+    }
+    // MARK: - Audit app-map
+
+    /// Tokyo, Honolulu and Los Angeles in map space.
+    private let pacific = [CGPoint(x: (140.39 + 180) / 360, y: (90 - 35.76) / 180),
+                           CGPoint(x: (-157.92 + 180) / 360, y: (90 - 21.32) / 180),
+                           CGPoint(x: (-118.41 + 180) / 360, y: (90 - 33.94) / 180)]
+
+    /// MAP-04: x wraps across the dateline instead of stopping at it.
+    func testPanWrapsAcrossTheDateline() {
+        let camera = MapCamera()
+        camera.prefersReducedMotion = true
+        camera.viewport = phone
+        camera.zoom = 6
+        camera.center = CGPoint(x: 0.98, y: 0.4)
+        let worldWidth = phone.size.width * camera.zoom
+        let translation = CGSize(width: -0.1 * worldWidth, height: 0)
+        camera.commitPan(size: phone.size, translation: translation,
+                         predicted: translation)
+        XCTAssertEqual(camera.center.x, 0.08, accuracy: 0.00001)
+        XCTAssertEqual(camera.center.y, 0.4, accuracy: 0.00001)
+        // And back west across it.
+        camera.commitPan(size: phone.size, translation: CGSize(width: 0.2 * worldWidth, height: 0),
+                         predicted: CGSize(width: 0.2 * worldWidth, height: 0))
+        XCTAssertEqual(camera.center.x, 0.88, accuracy: 0.00001)
+    }
+
+    /// MAP-04: a Pacific network frames as the Pacific, every airport in the
+    /// clear region, rather than at about minimum zoom.
+    func testPacificNetworkFramesTheShortWayRound() {
+        let fit = phone.fit(points: pacific)
+        XCTAssertGreaterThan(fit.zoom, 1.5)
+        for viewport in [phone,
+                         MapViewport(size: CGSize(width: 1366, height: 1024), top: 190, bottom: 250)] {
+            assertFit(pacific, in: viewport)
+        }
+        let camera = MapCamera()
+        camera.viewport = phone
+        camera.frame(points: pacific, animated: false)
+        XCTAssertTrue(camera.center.x >= 0 && camera.center.x < 1,
+                      "the camera keeps its x in one world")
+    }
+
+    /// MAP-04: a glide across the seam travels the short way.
+    func testGlideAcrossTheDatelineTakesTheShortWay() {
+        let camera = MapCamera()
+        camera.viewport = phone
+        camera.zoom = 6
+        camera.center = CGPoint(x: 0.99, y: 0.4)
+        let worldWidth = phone.size.width * camera.zoom
+        let release = CGSize(width: -0.005 * worldWidth, height: 0)
+        let flick = CGSize(width: -0.1 * worldWidth, height: 0)
+        camera.commitPan(size: phone.size, translation: release, predicted: flick)
+        XCTAssertTrue(camera.isMoving)
+        // Mid-glide the camera is near the seam, never back across the world.
+        let mid = camera.liveCenter(size: phone.size, at: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(mid.x > 0.9 || mid.x < 0.1, "glide swept across the world to \(mid.x)")
+    }
+
+    /// MAP-05: a pinch joining a drag in progress does not move the map, and
+    /// the drag ending first does not move it back.
+    func testPinchDuringDragCountsThePanOnce() {
+        let camera = MapCamera()
+        camera.viewport = phone
+        camera.frame(points: regional, animated: false)
+        camera.panOffset = CGSize(width: 50, height: 0)
+        let before = camera.liveCenter(size: phone.size)
+        camera.beginPinch(at: CGPoint(x: 150, y: 390), size: phone.size)
+        camera.pinch = 1
+        let pinching = camera.liveCenter(size: phone.size)
+        XCTAssertEqual(pinching.x, before.x, accuracy: 0.00001)
+        XCTAssertEqual(pinching.y, before.y, accuracy: 0.00001)
+        camera.commitPan(size: phone.size, translation: CGSize(width: 50, height: 0),
+                         predicted: CGSize(width: 50, height: 0))
+        let dragEnded = camera.liveCenter(size: phone.size)
+        XCTAssertEqual(dragEnded.x, before.x, accuracy: 0.00001)
+        XCTAssertEqual(dragEnded.y, before.y, accuracy: 0.00001)
+        camera.commitZoom(size: phone.size)
+        XCTAssertEqual(camera.liveCenter(size: phone.size).x, before.x, accuracy: 0.00001)
+        XCTAssertEqual(camera.liveCenter(size: phone.size).y, before.y, accuracy: 0.00001)
+    }
+
+    /// MAP-08: following a far flight travels there; it does not appear on
+    /// it in the first frame.
+    func testFollowTravelsToAFarFlight() {
+        let camera = MapCamera()
+        camera.viewport = phone
+        camera.zoom = 2
+        camera.center = CGPoint(x: 0.5, y: 0.4)
+        let old = camera.liveCenter(size: phone.size)
+        let far = CGPoint(x: 0.85, y: 0.3)
+        camera.beginFollow(FlightID(raw: 1))
+        let early = camera.liveCenter(size: phone.size, at: Date().addingTimeInterval(0.01), focus: far)
+        let target = phone.center(placing: far, zoom: camera.zoom)
+        let travelled = hypot(early.x - old.x, early.y - old.y)
+        let journey = hypot(target.x - old.x, target.y - old.y)
+        XCTAssertLessThan(travelled, journey * 0.2, "the camera jumped to the flight")
+        // And it arrives: once the move has played out, it rides the focus.
+        let late = camera.liveCenter(size: phone.size, at: Date().addingTimeInterval(5), focus: far)
+        XCTAssertEqual(late.x, target.x, accuracy: 0.00001)
+        XCTAssertEqual(late.y, target.y, accuracy: 0.00001)
     }
 }

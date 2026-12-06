@@ -800,3 +800,146 @@ struct AntimeridianTests {
         }
     }
 }
+
+/// Geometry the map draws with rather than reasons about (audit app-map):
+/// the on-screen heading of an aircraft, which world copies a line is drawn
+/// in, the camera's wrapping world, and the sun's draw clock.
+@Suite("Map drawing geometry")
+struct MapDrawingGeometryTests {
+    private let arlanda = Coordinate(latitude: 59.65, longitude: 17.92)
+    private let kennedy = Coordinate(latitude: 40.64, longitude: -73.78)
+
+    /// MAP-03. A silhouette rotated by its true course cuts across its own
+    /// line at high latitude; the drawn heading follows the projected line.
+    @Test("The drawn heading follows the projected segment, not the true course")
+    func drawnHeadingFollowsTheLine() {
+        let fraction = 0.3
+        let heading = MapMath.drawnHeading(alongRouteFrom: arlanda, to: kennedy,
+                                           at: fraction)
+        // The projected segment a moment either side, on a 2:1 world.
+        let before = MapPoint(coordinate: MapMath.greatCirclePoint(
+            from: arlanda, to: kennedy, fraction: fraction - 0.01))
+        let after = MapPoint(coordinate: MapMath.greatCirclePoint(
+            from: arlanda, to: kennedy, fraction: fraction + 0.01))
+        let worldWidth = 1000.0, worldHeight = worldWidth / 2
+        let dx = (after.x - before.x) * worldWidth
+        let dy = (after.y - before.y) * worldHeight
+        var screen = atan2(dx, -dy) * 180 / .pi
+        if screen < 0 { screen += 360 }
+        #expect(abs(heading - screen) < 1, "drawn \(heading)°, line \(screen)°")
+        // And it is genuinely different from the true course where the
+        // course is diagonal at high latitude: leaving Arlanda, about 290°
+        // true is drawn at about 280°.
+        let leaving = 0.05
+        let course = MapMath.heading(alongRouteFrom: arlanda, to: kennedy, at: leaving)
+        let drawn = MapMath.drawnHeading(alongRouteFrom: arlanda, to: kennedy, at: leaving)
+        #expect(abs(course - drawn) > 8, "course \(course)°, drawn \(drawn)°")
+    }
+
+    @Test("Drawn heading: cardinal directions, the 60°N stretch, and the seam")
+    func drawnHeadingBasics() {
+        let middle = MapPoint(x: 0.5, y: 0.5)
+        #expect(abs(MapMath.drawnHeading(from: middle, to: MapPoint(x: 0.5, y: 0.4)) - 0) < 1e-9)
+        #expect(abs(MapMath.drawnHeading(from: middle, to: MapPoint(x: 0.6, y: 0.5)) - 90) < 1e-9)
+        #expect(abs(MapMath.drawnHeading(from: middle, to: MapPoint(x: 0.5, y: 0.6)) - 180) < 1e-9)
+        #expect(abs(MapMath.drawnHeading(from: middle, to: MapPoint(x: 0.4, y: 0.5)) - 270) < 1e-9)
+        // A 45° course at 60°N is drawn at atan(1/cos 60°) ≈ 63.4°.
+        let start = Coordinate(latitude: 60, longitude: 0)
+        let course = 45.0 * .pi / 180, step = 0.01
+        let end = Coordinate(latitude: 60 + step * cos(course),
+                             longitude: step * sin(course) / cos(60 * Double.pi / 180))
+        let drawn = MapMath.drawnHeading(from: MapPoint(coordinate: start),
+                                         to: MapPoint(coordinate: end))
+        #expect(abs(drawn - 63.43) < 0.1)
+        // East across the dateline is east, not a turn back over the world.
+        let seam = MapMath.drawnHeading(from: MapPoint(x: 0.999, y: 0.3),
+                                        to: MapPoint(x: 0.001, y: 0.3))
+        #expect(abs(seam - 90) < 1e-6)
+    }
+
+    /// MAP-13. Demand arcs now draw through the same copy rule as routes.
+    @Test("A line is drawn in every visible world copy, plus its seam copies")
+    func copiesCoverEveryVisibleWorld() {
+        let ordinary = [MapPoint(x: 0.4, y: 0.3), MapPoint(x: 0.5, y: 0.3)]
+        #expect(MapMath.copies(of: ordinary, visible: [0]) == [0])
+        #expect(MapMath.copies(of: ordinary, visible: [-1, 0, 1]) == [-1, 0, 1])
+        let crossing = MapMath.unwrap([MapPoint(x: 0.95, y: 0.3), MapPoint(x: 0.05, y: 0.3)])
+        let copies = MapMath.copies(of: crossing, visible: [0, 1])
+        #expect(Set(copies) == [-1, 0, 1])
+        #expect(copies.count == 3, "no copy is listed twice")
+    }
+
+    /// MAP-04. The camera's x wraps instead of stopping at the dateline.
+    @Test("x wraps into one world, and the nearest copy is the short way round")
+    func wrapAndNearestCopy() {
+        #expect(abs(MapMath.wrapX(1.08) - 0.08) < 1e-12)
+        #expect(abs(MapMath.wrapX(-0.02) - 0.98) < 1e-12)
+        #expect(MapMath.wrapX(0.5) == 0.5)
+        #expect(MapMath.wrapX(1) == 0)
+        #expect(MapMath.wrapX(-1e-18) < 1)
+        #expect(abs(MapMath.nearestCopy(of: 0.02, to: 0.97) - 1.02) < 1e-12)
+        #expect(abs(MapMath.nearestCopy(of: 0.97, to: 0.02) - -0.03) < 1e-12)
+        #expect(MapMath.nearestCopy(of: 0.4, to: 0.6) == 0.4)
+    }
+
+    /// MAP-04. A Pacific network frames as the Pacific, not as the world.
+    @Test("A network across the dateline frames the short way round")
+    func pacificNetworkFramesTight() throws {
+        let tokyo = MapPoint(coordinate: Coordinate(latitude: 35.76, longitude: 140.39)).x
+        let honolulu = MapPoint(coordinate: Coordinate(latitude: 21.32, longitude: -157.92)).x
+        let losAngeles = MapPoint(coordinate: Coordinate(latitude: 33.94, longitude: -118.41)).x
+        let span = try #require(MapMath.framingSpan(ofX: [tokyo, honolulu, losAngeles]))
+        #expect(abs(span.min - tokyo) < 1e-12)
+        #expect(abs(span.max - (losAngeles + 1)) < 1e-12)
+        #expect(span.max - span.min < 0.3)
+    }
+
+    @Test("Networks that do not cluster across the dateline keep their plain extent")
+    func ordinaryNetworksAreUnchanged() throws {
+        // Europe.
+        let europe = try #require(MapMath.framingSpan(ofX: [0.49, 0.71, 0.52]))
+        #expect(europe.min == 0.49 && europe.max == 0.71)
+        // Spread round the world: wrapping would still need more than half a
+        // world, so the familiar frame wins.
+        let global = try #require(MapMath.framingSpan(ofX: [0.03, 0.96, 0.5]))
+        #expect(global.min == 0.03 && global.max == 0.96)
+        let single = try #require(MapMath.framingSpan(ofX: [0.55]))
+        #expect(single.min == 0.55 && single.max == 0.55)
+        #expect(MapMath.framingSpan(ofX: []) == nil)
+    }
+
+    /// MAP-09. The shade and the lights must step on the same clock.
+    @Test("The sun's draw clock steps every tick, not every hour")
+    func drawKeyStepsPerTick() {
+        func at(_ hour: Int, _ minute: Int) -> GameDate {
+            GameDate(year: 2030, month: 9, day: 6, hour: hour, minute: minute,
+                     weekday: .monday, season: .autumn)
+        }
+        #expect(SolarGeometry.drawKey(at(18, 0)) != SolarGeometry.drawKey(at(18, 15)))
+        #expect(SolarGeometry.drawKey(at(18, 30)) != SolarGeometry.drawKey(at(18, 45)))
+        #expect(SolarGeometry.drawKey(at(18, 45)) == SolarGeometry.drawKey(at(18, 59)))
+        #expect(SolarGeometry.drawKey(at(18, 59)) < SolarGeometry.drawKey(at(19, 0)))
+    }
+
+    /// MAP-09. At hh:45, a city the lights call dark is on the night side of
+    /// the terminator built for the same date — and the hour-old terminator
+    /// the cache used to hold can disagree.
+    @Test("A lit city sits on the night side of the same tick's terminator")
+    func litCitiesAreOnTheNightSide() {
+        let quarterTo = GameDate(year: 2030, month: 9, day: 6, hour: 18, minute: 45,
+                                 weekday: .monday, season: .autumn)
+        var onTheHour = quarterTo
+        onTheHour.minute = 0
+        var disagreements = 0
+        for lonStep in 0..<72 {
+            for lat in stride(from: -60.0, through: 60.0, by: 5) {
+                let place = Coordinate(latitude: lat, longitude: -180 + Double(lonStep) * 5)
+                guard SolarGeometry.darkness(at: place, date: quarterTo) > 0.08 else { continue }
+                #expect(SolarGeometry.isNightSide(place, date: quarterTo),
+                        "lit at \(lat), \(place.longitude) but drawn in daylight")
+                if !SolarGeometry.isNightSide(place, date: onTheHour) { disagreements += 1 }
+            }
+        }
+        #expect(disagreements > 0, "the fixture must show the hour-old shade disagreeing")
+    }
+}

@@ -37,6 +37,9 @@ struct MapScreen: View {
     @Environment(\.feedback) private var feedback
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// Compact height is an iPhone on its side. The chrome there is laid out
+    /// in a row, icon-only, so the map keeps a usable band (MAP-07).
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     /// Where the player was looking, held by the shell rather than here — see
     /// `MapScreenMemory`. The four accessors below keep every use in this
@@ -158,10 +161,9 @@ struct MapScreen: View {
                     .onAppear {
                         reportFocus()
                     }
-                    // The camera cannot read the environment itself, so the
-                    // screen tells it. `initial: true` because the setting is
-                    // usually already on when the screen appears — the same
-                    // trap BUG-040 was.
+                    // The camera cannot measure the chrome itself, so the
+                    // screen tells it where the clear map region is, from the
+                    // first layout on (`initial: true`).
                     .onChange(of: MapViewport(
                         size: CGSize(width: geometry.size.width,
                                      height: geometry.size.height + geometry.safeAreaInsets.bottom),
@@ -195,7 +197,7 @@ struct MapScreen: View {
                     }
                     // The camera cannot read the environment itself, so the
                     // screen tells it. `initial: true` because the setting is
-                    // usually already on when the screen appears ? the same
+                    // usually already on when the screen appears — the same
                     // trap BUG-040 was.
                     .onChange(of: reduceMotion, initial: true) { _, value in
                         camera.prefersReducedMotion = value
@@ -348,9 +350,12 @@ struct MapScreen: View {
                 frame.draw(into: &context, size: canvasSize)
                 if let drawStart {
                     let mine = model.airports.filter { $0.servedByPlayer || $0.isPlayerHome }
+                    // The copy nearest the camera, as `networkFits` reads it.
                     let visible = mine.filter {
-                        camera.viewport.usable.insetBy(dx: -1, dy: -1)
-                            .contains(projector.project($0.position))
+                        let x = MapMath.nearestCopy(of: $0.position.x,
+                                                    to: Double(projector.center.x))
+                        return camera.viewport.usable.insetBy(dx: -1, dy: -1)
+                            .contains(projector.project(MapPoint(x: x, y: $0.position.y)))
                     }.count
                     drawStats.framing = "framed \(visible)/\(mine.count)"
                     if let focus {
@@ -396,7 +401,26 @@ struct MapScreen: View {
         .modifier(MapFrameAccessibility(summary: accessibilitySummary(model),
                                         probesEnabled: probesEnabled,
                                         stats: drawStats, cache: renderCache))
-        .accessibilityHint("Use the zoom controls to explore. Browse airports in World and routes in Airline. Use Follow a flight to select an airborne aircraft.")
+        .accessibilityHint("Use the zoom controls to explore, or the actions to select one of your airports or flights. Browse airports in World and routes in Airline.")
+        // VoiceOver's double tap must not reach the map. With only the tap
+        // gesture, activating the element tapped its activation point — the
+        // centre of the canvas — and selected whatever lay under it, or
+        // cleared the selection. An explicit default action that does
+        // nothing takes the activation instead.
+        .accessibilityAction(.default) { }
+        // What the canvas cannot offer a VoiceOver user by touch: the
+        // player's own airports and airborne aircraft, each one action away,
+        // selected exactly as a tap on it would.
+        .accessibilityActions {
+            ForEach(accessibleAirports(model), id: \.code) { airport in
+                Button("Select \(airport.city)") { select(.airport(airport.code), in: model) }
+            }
+            ForEach(followCandidates(model), id: \.id) { flight in
+                Button("Select flight \(followTitle(flight))") {
+                    select(.aircraft(flight.id), in: model)
+                }
+            }
+        }
         // A followed flight lands, and Core removes it from the world
         // after its turnaround. The camera must not keep chasing an id
         // that no longer resolves, and it must not fall back to the
@@ -439,25 +463,34 @@ struct MapScreen: View {
                     .padding(.top, AETheme.spacingS)
 
                 HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: AETheme.spacingS) {
+                    // In a row on an iPhone on its side (compact height):
+                    // stacked, the picker and two 44pt capsules took about
+                    // 150pt of a 375pt-tall screen before the briefing took
+                    // its share, and the network was framed into the 80pt
+                    // strip `MapViewport` keeps as a floor (MAP-07).
+                    let compactHeight = verticalSizeClass == .compact
+                    let column = compactHeight
+                        ? AnyLayout(HStackLayout(alignment: .top, spacing: AETheme.spacingS))
+                        : AnyLayout(VStackLayout(alignment: .leading, spacing: AETheme.spacingS))
+                    column {
                         MapOverlayPicker(selection: $memory.overlay,
                                          expanded: $overlayPickerOpen)
-                        let flights = model.flights.filter { $0.isPlayer && $0.airborne }
-                        if !flights.isEmpty {
+                        // `contains`, not a filtered copy: this is evaluated
+                        // on every body pass, pinch frames included. The list
+                        // itself is built inside the menu, capped.
+                        if model.flights.contains(where: { $0.isPlayer && $0.airborne }) {
                             Menu {
-                                ForEach(flights, id: \.id) { flight in
-                                    Button("\(flight.origin.raw) to \(flight.destination.raw)") {
+                                ForEach(followCandidates(model), id: \.id) { flight in
+                                    Button(followTitle(flight)) {
                                         follow(flight.id)
                                     }
                                     .accessibilityIdentifier("ae-follow-flight-\(flight.id.raw)")
                                 }
                             } label: {
-                                Label("Follow a flight", systemImage: "airplane")
-                                    .font(.callout.weight(.semibold))
-                                    .padding(.horizontal, 12)
-                                    .frame(minHeight: 44)
-                                    .background(.regularMaterial, in: Capsule())
+                                chromeLabel("Follow a flight", systemImage: "airplane",
+                                            iconOnly: compactHeight)
                             }
+                            .accessibilityLabel("Follow a flight")
                             .accessibilityIdentifier("ae-follow-flight-menu")
                         }
                         // The 3D hub, one tap from the world map: its only
@@ -466,11 +499,8 @@ struct MapScreen: View {
                         if #available(iOS 18.0, *), AEFeature.hubView3D,
                            let home = controller.snapshot?.playerAirline?.homeAirport {
                             Button { controller.openHub(home) } label: {
-                                Label("3D hub", systemImage: "cube.transparent")
-                                    .font(.callout.weight(.semibold))
-                                    .padding(.horizontal, 12)
-                                    .frame(minHeight: 44)
-                                    .background(.regularMaterial, in: Capsule())
+                                chromeLabel("3D hub", systemImage: "cube.transparent",
+                                            iconOnly: compactHeight)
                             }
                             .buttonStyle(.aePress)
                             .accessibilityLabel("View \(home.raw) hub in 3D")
@@ -532,6 +562,11 @@ struct MapScreen: View {
                         openAirportRoute: { airportDraft = AirportDraft(airport: $0) })
                 }
             }
+            // A readable column on a wide canvas. On a 13" iPad in landscape
+            // the briefing's four facts spread across ~1,300pt and a
+            // selection card was a screen-wide strip; a phone is narrower
+            // than this and is unaffected.
+            .frame(maxWidth: 560)
             .padding(.horizontal, AETheme.spacingM)
             .padding(.bottom, AETheme.spacingS)
             .aeAnimation(AEMotion.content, value: hasLiveSelection(model))
@@ -558,6 +593,58 @@ struct MapScreen: View {
         case .some(.route(let id)): model.routes.contains { $0.id == id }
         case .some(.aircraft(let id)): model.flights.contains { $0.id == id }
         }
+    }
+
+    /// A chrome capsule's label: icon and title, or the icon alone where the
+    /// chrome is laid out in a row (compact height). The title stays the
+    /// control's accessibility label either way, set by the caller.
+    @ViewBuilder
+    private func chromeLabel(_ title: String, systemImage: String,
+                             iconOnly: Bool) -> some View {
+        Group {
+            if iconOnly {
+                Image(systemName: systemImage)
+                    .frame(minWidth: 44, minHeight: 44)
+            } else {
+                Label(title, systemImage: systemImage)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+            }
+        }
+        .font(.callout.weight(.semibold))
+        .background(.regularMaterial, in: Capsule())
+    }
+
+    /// The flights "Follow a flight" offers: the player's airborne aircraft
+    /// nearest the camera, at most twenty, in destination order. Every one
+    /// used to be listed, unsorted — hundreds of rows late in a game, several
+    /// of them the identical "ARN to LHR".
+    private func followCandidates(_ model: MapModel) -> [MapModel.MapFlight] {
+        let centre = camera.center
+        func distance(_ flight: MapModel.MapFlight) -> Double {
+            let x = MapMath.nearestCopy(of: flight.position.x, to: Double(centre.x))
+            return hypot(x - Double(centre.x), flight.position.y - Double(centre.y))
+        }
+        let ranked: [(flight: MapModel.MapFlight, distance: Double)] = model.flights
+            .filter { $0.isPlayer && $0.airborne }
+            .map { (flight: $0, distance: distance($0)) }
+        let nearest: [MapModel.MapFlight] = ranked
+            .sorted { $0.distance < $1.distance }
+            .prefix(20)
+            .map { $0.flight }
+        return nearest.sorted { a, b in
+            if a.destination.raw != b.destination.raw {
+                return a.destination.raw < b.destination.raw
+            }
+            if a.origin.raw != b.origin.raw { return a.origin.raw < b.origin.raw }
+            return a.progress < b.progress
+        }
+    }
+
+    /// "ARN to LHR · 40%": the progress tells apart two aircraft on one route.
+    private func followTitle(_ flight: MapModel.MapFlight) -> String {
+        let percent = Int((min(1, max(0, flight.progress)) * 100).rounded())
+        return "\(flight.origin.raw) to \(flight.destination.raw) · \(percent)%"
     }
 
     // MARK: - Interaction
@@ -643,7 +730,12 @@ struct MapScreen: View {
     }
 
     private func handleTap(at location: CGPoint, model: MapModel) {
-        let hit = hitGeometry.hit(at: location)
+        select(hitGeometry.hit(at: location), in: model)
+    }
+
+    /// Selects `hit` (nil clears) as a tap on it would: from the canvas, or
+    /// from one of its accessibility actions.
+    private func select(_ hit: MapHit?, in model: MapModel) {
         // Selecting anything else lets go of a followed flight. The flight's
         // card is the only control that stops a follow, and a tap elsewhere
         // replaced the card while the camera kept riding — a locked camera
@@ -694,12 +786,27 @@ struct MapScreen: View {
         feedback.setMapFocus(focus, hasSelection: selection != nil)
     }
 
+    /// The player's home and served airports, home first, for the canvas's
+    /// accessibility actions.
+    private func accessibleAirports(_ model: MapModel) -> [MapModel.MapAirport] {
+        let mine = model.airports.filter { $0.servedByPlayer || $0.isPlayerHome }
+        return mine.filter(\.isPlayerHome) + mine.filter { !$0.isPlayerHome }
+    }
+
+    /// "1 route", "3 routes" — the summary is read aloud, and "1 routes
+    /// across 1 airports" is what it used to say.
+    private static func counted(_ count: Int, _ singular: String,
+                                _ plural: String) -> String {
+        "\(count) \(count == 1 ? singular : plural)"
+    }
+
     private func accessibilitySummary(_ model: MapModel) -> String {
         let mine = model.routes.filter(\.isPlayer).count
         let airborne = model.flights.filter { $0.isPlayer && $0.airborne }.count
         let served = model.airports.filter(\.servedByPlayer).count
         let events = model.events.filter(\.hasStarted).count
-        var parts = ["\(mine) routes across \(served) airports",
+        var parts = [Self.counted(mine, "route", "routes") + " across "
+                        + Self.counted(served, "airport", "airports"),
                      "\(airborne) aircraft in the air",
                      // The camera, so a gesture can be *proved* to have moved
                      // it. Run 59 photographed three "zoom levels" that were
@@ -709,7 +816,9 @@ struct MapScreen: View {
                      // One decimal is enough to see every step of the 1.7×
                      // buttons and the clamps at either end.
                      String(format: "zoom %.1fx", camera.liveZoom)]
-        if events > 0 { parts.append("\(events) world events active") }
+        if events > 0 {
+            parts.append(Self.counted(events, "world event", "world events") + " active")
+        }
         // Named, so a UI test can prove the follow camera engaged rather than
         // photographing a map and hoping — the same reason the zoom is here
         // (BUG-039).
@@ -921,9 +1030,33 @@ final class MapCamera {
 
     private func movedCenter(at date: Date) -> CGPoint {
         guard let move else { return center }
-        let t = move.eased(at: date)
-        return CGPoint(x: move.fromCenter.x + (center.x - move.fromCenter.x) * t,
-                       y: move.fromCenter.y + (center.y - move.fromCenter.y) * t)
+        return Self.travel(from: move.fromCenter, to: center, by: move.eased(at: date))
+    }
+
+    /// A point `t` of the way from `a` to `b`, the short way round the
+    /// dateline. x wraps (`clamp`), so a glide from 0.98 to 0.03 is a
+    /// twentieth of a world east — not nineteen twentieths of one west,
+    /// which is what a plain lerp would sweep the camera across. The result
+    /// may sit just outside 0…1; `centre` and `clamp` bring it back.
+    private static func travel(from a: CGPoint, to b: CGPoint, by t: CGFloat) -> CGPoint {
+        let bx = CGFloat(MapMath.nearestCopy(of: Double(b.x), to: Double(a.x)))
+        return CGPoint(x: a.x + (bx - a.x) * t, y: a.y + (b.y - a.y) * t)
+    }
+
+    /// Where the camera is while riding with `focus`: centred on it, or — in
+    /// the first moments of a follow, while `beginFollow`'s move plays —
+    /// travelling there from where the camera was.
+    ///
+    /// It used to be the focus from the first frame, whatever the move said,
+    /// so following a flight an ocean away teleported there and only then
+    /// eased the zoom (BUG-057's rule is that camera intents travel). Once
+    /// the move has played out this is exactly the focus, so the camera never
+    /// trails the aircraft it has arrived at.
+    private func followCenter(_ focus: CGPoint, zoom zoomValue: CGFloat,
+                              at date: Date) -> CGPoint {
+        let target = viewport.center(placing: focus, zoom: zoomValue)
+        guard let move, !move.isDone(at: date) else { return target }
+        return Self.travel(from: move.fromCenter, to: target, by: move.eased(at: date))
     }
 
     /// A finger on the glass outranks anything the camera was doing: fold the
@@ -937,7 +1070,7 @@ final class MapCamera {
         let landedCenter = movedCenter(at: now)
         move = nil
         zoom = landedZoom
-        center = landedCenter
+        center = Self.wrapped(landedCenter)
     }
 
     // MARK: What this frame draws
@@ -971,11 +1104,14 @@ final class MapCamera {
     /// the aircraft is already moving smoothly (its own interpolation), so
     /// easing the camera toward it as well would produce a camera that trails
     /// its target and never catches up.
+    /// …except while `beginFollow`'s own move is still playing, when the
+    /// camera travels to the flight rather than appearing on it
+    /// (`followCenter`).
     func liveCenter(size: CGSize, at date: Date, focus: CGPoint? = nil) -> CGPoint {
-        centre(at: liveZoom(at: date),
-               base: focus.map { viewport.center(placing: $0, zoom: liveZoom(at: date)) }
-                    ?? movedCenter(at: date),
-               size: size, pan: panOffset)
+        let zoomValue = liveZoom(at: date)
+        let base = focus.map { followCenter($0, zoom: zoomValue, at: date) }
+            ?? movedCenter(at: date)
+        return centre(at: zoomValue, base: base, size: size, pan: panOffset)
     }
 
     func liveCenter(size: CGSize) -> CGPoint {
@@ -1004,9 +1140,17 @@ final class MapCamera {
         // to be a hard stop: a pan at the world's edge was silently absorbed
         // while x kept moving (baseline §4, TD-023/EXP-07). Same treatment
         // the zoom limits get in `liveZoom`: diminishing overshoot while the
-        // finger is down, and `commitPan` springs the camera back. x keeps
-        // its hard clamp — it wraps conceptually and never had the problem.
-        return CGPoint(x: min(1, max(0, target.x)),
+        // finger is down, and `commitPan` springs the camera back.
+        //
+        // x wraps. It used to be hard-clamped to 0…1 while this comment
+        // claimed it "wraps conceptually": at zoom 6 a player looking at
+        // Tokyo could pan about half a screen past 180° and then the finger
+        // was eaten, and Los Angeles was reachable only by panning back west
+        // across the whole world. Every layer already draws each world copy
+        // the viewport shows (`visibleWorldOffsets`), so a centre past the
+        // seam needs nothing but to be counted from the other edge — the
+        // caches see a new offset set and rebuild once.
+        return CGPoint(x: CGFloat(MapMath.wrapX(Double(target.x))),
                        y: softClampY(target.y))
     }
 
@@ -1031,8 +1175,16 @@ final class MapCamera {
         guard pinchAnchor == nil else { return }
         isNetworkFramed = false
         interruptMove()
-        let projector = MapProjector(zoom: liveZoom,
-                                     center: liveCenter(size: size), size: size)
+        // Unprojected at the camera *without* the live drag. `centre` solves
+        // the anchor from `pinchWorld` and then applies `panOffset` itself;
+        // measured with the pan already in it, a pinch that joined a drag in
+        // progress counted that drag twice and the map jumped by it on the
+        // first pinch frame. Unprojected without it, the solved centre at
+        // pinch 1 is exactly the centre the drag was showing.
+        let projector = MapProjector(
+            zoom: liveZoom,
+            center: centre(at: liveZoom, base: center, size: size, pan: .zero),
+            size: size)
         pinchAnchor = anchor
         pinchWorld = projector.unproject(anchor)
     }
@@ -1049,8 +1201,11 @@ final class MapCamera {
         isNetworkFramed = false
         settleGeneration += 1
         followed = flight
-        guard zoom < Self.followZoom else { return }
+        // Any other move is folded in where it is showing first: while a move
+        // plays, the follow camera travels *from that move's start*
+        // (`followCenter`), and a glide's start is not where the map is.
         interruptMove()
+        guard zoom < Self.followZoom else { return }
         let from = zoom
         zoom = Self.followZoom
         beginMove(fromZoom: from, fromCenter: center,
@@ -1068,8 +1223,21 @@ final class MapCamera {
         followed = nil
         settleGeneration += 1
         if let point {
-            interruptMove()
-            center = clamp(viewport.center(placing: point, zoom: zoom))
+            let now = Date()
+            if let move, !move.isDone(at: now) {
+                // Let go mid-travel (a drag in the first half-second of a
+                // follow): hold what is on screen — part-way to the flight,
+                // part-way through the zoom — rather than finishing the
+                // journey in one frame.
+                let shownZoom = movedZoom(at: now)
+                let shown = followCenter(point, zoom: shownZoom, at: now)
+                self.move = nil
+                zoom = shownZoom
+                center = clamp(shown)
+            } else {
+                interruptMove()
+                center = clamp(viewport.center(placing: point, zoom: zoom))
+            }
             panOffset = .zero
         }
     }
@@ -1104,6 +1272,22 @@ final class MapCamera {
         // The gesture's own final translation, where it was given: the last
         // `onChanged` is not guaranteed to have carried it.
         let finalPan = translation ?? panOffset
+        // The drag ended while a pinch is still down (two fingers landed
+        // staggered, the first lifted first). While a pinch is active the
+        // centre is solved from its anchor, not from `center`, so folding the
+        // pan into `center` dropped it — the map jumped back by the whole
+        // drag — and `commitZoom` then rebuilt `center` from the anchor
+        // anyway, discarding any glide. Fold it into the anchor's world point
+        // instead: the live centre does not move, and the pinch commits from
+        // there. No coast: the fingers are still on the glass.
+        if pinchAnchor != nil, let world = pinchWorld {
+            let worldWidth = max(1, size.width * liveZoom)
+            let worldHeight = max(1, worldWidth / 2)
+            pinchWorld = CGPoint(x: world.x - finalPan.width / worldWidth,
+                                 y: world.y - finalPan.height / worldHeight)
+            panOffset = .zero
+            return
+        }
         panOffset = finalPan
         let landed = liveCenter(size: size)
         let settled = clamp(landed)
@@ -1190,9 +1374,9 @@ final class MapCamera {
     }
 
     /// Fit the player's airports into the measured space between the controls
-    /// and bottom panel. Keep the ordinary longitude extent: the fit and the
-    /// camera's clamp both work in the single [0, 1] world, so a shorter
-    /// dateline arc is not a frame this camera can hold.
+    /// and bottom panel. A network clustered across the dateline is framed
+    /// the short way round (`MapViewport.fit`); the camera's x wraps, so that
+    /// is a frame it can hold.
     func frameNetwork(_ model: MapModel, animated: Bool = true) {
         frame(points: Self.networkPoints(model), animated: animated)
     }
@@ -1210,9 +1394,10 @@ final class MapCamera {
     func networkFits(_ model: MapModel) -> Bool {
         let projector = MapProjector(zoom: zoom, center: center, size: viewport.size)
         let clear = viewport.usable.insetBy(dx: -1, dy: -1)
+        // The copy nearest the camera: a Pacific network is framed across
+        // the dateline, so half of it is drawn one world east of its raw x.
         return Self.networkPoints(model).allSatisfy {
-            clear.contains(projector.project(MapPoint(x: Double($0.x),
-                                                      y: Double($0.y))))
+            clear.contains(projector.project(nearestCopy(of: $0)))
         }
     }
 
@@ -1285,9 +1470,25 @@ final class MapCamera {
 
     /// Keeps the camera inside the world, and — because the viewport is
     /// shorter than the world is tall at low zoom — lets y breathe a little
-    /// rather than pinning the poles to the screen edge.
+    /// rather than pinning the poles to the screen edge. x wraps round the
+    /// dateline instead of stopping at it (see `centre`).
     private func clamp(_ point: CGPoint) -> CGPoint {
-        CGPoint(x: min(1, max(0, point.x)), y: min(0.95, max(0.05, point.y)))
+        CGPoint(x: CGFloat(MapMath.wrapX(Double(point.x))),
+                y: min(0.95, max(0.05, point.y)))
+    }
+
+    /// x brought back into the one world, y untouched — for a centre that is
+    /// already a legitimate place for the camera to be, such as a move
+    /// interrupted mid-way.
+    private static func wrapped(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: CGFloat(MapMath.wrapX(Double(point.x))), y: point.y)
+    }
+
+    /// The copy of a map-space point nearest the camera — where a point is
+    /// actually seen once the centre can sit either side of the dateline.
+    func nearestCopy(of point: CGPoint) -> MapPoint {
+        MapPoint(x: MapMath.nearestCopy(of: Double(point.x), to: Double(center.x)),
+                 y: Double(point.y))
     }
 }
 
@@ -1300,7 +1501,7 @@ final class MapCamera {
 final class MapHitGeometry {
     private var airports: [(MapModel.MapAirport, CGPoint)] = []
     private var flights: [(InterpolatedFlight, CGPoint)] = []
-    private var routes: [(MapModel.MapRoute, [CGPoint])] = []
+    private var routes: [MapRenderCache.CachedRouteHit] = []
     private var routeTransform: CGAffineTransform = .identity
     private var selectedRoute: (MapModel.MapRoute, [CGPoint])?
     private var labels: [(AirportCode, CGRect)] = []
@@ -1322,7 +1523,7 @@ final class MapHitGeometry {
         // quantity, so it is scaled into cache space alongside the point.
         let inverse = routeTransform.inverted()
         let scale = max(0.0001, sqrt(abs(routeTransform.a * routeTransform.d)))
-        var cacheRoutes = routes
+        var cacheRoutes = routes.map { ($0.route, $0.points) }
         if let selectedRoute {
             // The selected route was drawn per frame in current screen
             // space; bring it into the same space as the rest.

@@ -141,7 +141,11 @@ struct MapAirportCard: View {
         MapCardShell(title: "\(airport.city) · \(airport.code.raw)",
                      subtitle: "\(airport.country) · \(Vocab.region(airport.region))",
                      accent: accent, dismiss: dismiss) {
-            HStack(spacing: AETheme.spacingS) {
+            // `MapFactRow`, as the route and flight cards use: a bare HStack
+            // kept all four facts in one row at accessibility sizes, about
+            // 80pt a column on an iPhone SE, and the values wrapped letter
+            // by letter.
+            MapFactRow {
                 // The tier is the fact; it used to be the *label* over a bare
                 // "\(prominence * 100)" — so Arlanda's panel read "6" above
                 // the words "small field", a number of nothing under a
@@ -183,7 +187,10 @@ struct MapAirportCard: View {
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             if expanded {
                 Group {
-                    if playerRoutes.count > 2 || (typeSize.isAccessibilitySize && !playerRoutes.isEmpty) {
+                    // Capped at every accessibility size, routes or not: with
+                    // none, the hub, create and market rows still grew the
+                    // card past the top chrome at AX3+.
+                    if playerRoutes.count > 2 || typeSize.isAccessibilitySize {
                         ScrollView {
                             VStack(alignment: .leading, spacing: AETheme.spacingS) { actions }
                         }
@@ -445,7 +452,6 @@ struct MapRouteCard: View {
 /// weather over either end when the departure slipped.
 struct MapFlightCard: View {
     let flight: MapModel.MapFlight
-    let model: MapModel
     let snapshot: GameState
     let isFollowing: Bool
     let toggleFollow: () -> Void
@@ -471,8 +477,11 @@ struct MapFlightCard: View {
                                     value: Format.count(Int64(flight.passengers)))
                         }
                     }
+                    // Hidden from VoiceOver: the "progress" fact beside it
+                    // already says the percentage, and the bar read it again.
                     ProgressView(value: flight.progress)
                         .tint(Vocab.liveryColor(flight.livery))
+                        .accessibilityHidden(true)
                 }
             }
             // The leg, in the terms a tracker is read in: how far it is, and

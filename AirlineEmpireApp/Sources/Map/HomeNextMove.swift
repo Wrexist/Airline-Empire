@@ -112,8 +112,14 @@ struct HomeNextMove: Equatable {
         }
 
         // 3 · An aeroplane earning nothing. It bills like a flying one.
+        //
+        // Only a delivered, airworthy aircraft counts — the same rule as
+        // `FleetSummary.idle` and the fleet's `.idle` filter. One still on
+        // order or in its check cannot take a route (Core refuses it as
+        // `.notDelivered`), and matching it here made the row say "0 aircraft
+        // are idle" with a pulsing icon until the delivery day.
         if let idle = snapshot.fleet(of: player.id)
-            .first(where: { $0.assignedRoute == nil }) {
+            .first(where: { $0.assignedRoute == nil && $0.status.isActive }) {
             let count = fleetSummary?.idle ?? 1
             return HomeNextMove(
                 icon: "pause.circle.fill",
@@ -153,7 +159,15 @@ struct HomeNextMove: Equatable {
 
         // 6 · A network with nothing flying on it is a state, and the honest
         // move is to start the clock rather than to invent an errand.
-        if snapshot.flights.isEmpty, !snapshot.routes(of: player.id).isEmpty {
+        //
+        // `snapshot.flights` is every airline's flights, so the question has
+        // to be asked of the player's own: with any rival flying, a world-wide
+        // `isEmpty` was never true and this row (and the paused rewrite of it
+        // in `MapHomeBriefing.currentMove`) could not appear.
+        let playerFlying = snapshot.flights.values.contains {
+            snapshot.routes[$0.route]?.airline == player.id
+        }
+        if !playerFlying, !snapshot.routes(of: player.id).isEmpty {
             return HomeNextMove(
                 icon: "play.circle",
                 title: "Nothing is flying",
