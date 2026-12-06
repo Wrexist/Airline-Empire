@@ -693,8 +693,30 @@ struct RouteDetailView: View {
                 // the original defect: an aeroplane the player owns silently
                 // missing from the picker is indistinguishable from a bug.
                 if !unavailable.isEmpty {
+                    // Aircraft busy on another route are summed in one line.
+                    // Listed one by one they were a wall of identical "Already
+                    // on a route" rows (12 of 13 in the store captures) that
+                    // buried the reasons a player can act on: range, runway,
+                    // delivery date.
+                    let busy = unavailable.filter {
+                        if case .alreadyAssigned? = $0.blocker { return true }
+                        return false
+                    }.count
+                    let explained = unavailable.filter {
+                        if case .alreadyAssigned? = $0.blocker { return false }
+                        return true
+                    }
                     VStack(alignment: .leading, spacing: 2) {
-                        ForEach(unavailable, id: \.aircraftID) { candidate in
+                        if busy > 0 {
+                            Text(busy == 1
+                                 ? "1 other aircraft is already flying a route."
+                                 : "\(busy) other aircraft are already flying routes.")
+                                .font(AEType.caption)
+                                .foregroundStyle(AETheme.mutedText)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("ae-route-busy-aircraft")
+                        }
+                        ForEach(explained, id: \.aircraftID) { candidate in
                             if let card = controller.fleetCard(candidate.aircraftID),
                                let blocker = candidate.blocker {
                                 HStack(spacing: AETheme.spacingXS) {

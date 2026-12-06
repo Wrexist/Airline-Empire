@@ -421,21 +421,14 @@ struct FleetHealthRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        // Its own chevron, as `hubLink` draws one. The comment here used to
-        // say the List draws it — but these links sit inside a panel in one
-        // List row and use `.aePress`, so no List ever did, and nothing said
-        // the rows could be tapped (APP-OPS-19).
-        HStack(spacing: AETheme.spacingS) {
-            content
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(AETheme.mutedText)
-                .accessibilityHidden(true)
-        }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityText)
+        // No chevron of its own: the List row that holds the panel draws one
+        // per link (seen in the store captures — adding a second one here for
+        // APP-OPS-19 drew two side by side).
+        content
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(accessibilityText)
     }
 
     @ViewBuilder
