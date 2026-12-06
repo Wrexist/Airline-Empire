@@ -27,6 +27,9 @@ final class HubFacilityYard {
     private var diggers: [HubFacilityKind: [Entity]] = [:]
     /// The translucent next level shown while its card is open.
     private var ghost: (kind: HubFacilityKind, level: Int, entity: Entity)?
+    /// The blueprint's breathing opacity, in sixteen steps: the component is
+    /// set when the step changes, not every frame (-1: not set yet).
+    private var ghostStep = -1
     private var time: Float = 0
 
     /// What a site shows: the building, and the works on it.
@@ -138,6 +141,7 @@ final class HubFacilityYard {
         entity.components.set(OpacityComponent(opacity: 0.4))
         parent(target.kind).addChild(entity)
         ghost = (target.kind, target.level, entity)
+        ghostStep = -1
     }
 
     // MARK: Reveal
@@ -260,7 +264,11 @@ final class HubFacilityYard {
             }
         }
         if let ghost {
-            ghost.entity.components.set(OpacityComponent(opacity: 0.32 + 0.12 * sin(time * 2.4)))
+            let step = Self.ghostStep(time)
+            if step != ghostStep {
+                ghostStep = step
+                ghost.entity.components.set(OpacityComponent(opacity: Self.ghostOpacity(step)))
+            }
         }
         guard !jobs.isEmpty else { return false }
         for i in jobs.indices {
@@ -291,6 +299,16 @@ final class HubFacilityYard {
         for job in done { finish(job) }
         jobs.removeAll { $0.t >= Self.buildTime }
         return !done.isEmpty
+    }
+
+    /// The blueprint breathes between 0.20 and 0.44 opacity; quantised to
+    /// sixteen steps over that range, which the eye cannot tell from smooth.
+    nonisolated static func ghostStep(_ time: Float) -> Int {
+        Int(((sin(time * 2.4) + 1) / 2 * 15).rounded())
+    }
+
+    nonisolated static func ghostOpacity(_ step: Int) -> Float {
+        0.20 + 0.24 * Float(max(0, min(15, step))) / 15
     }
 
     private static func phase(_ t: Float, _ a: Float, _ b: Float) -> Float { max(0, min(1, (t - a) / (b - a))) }

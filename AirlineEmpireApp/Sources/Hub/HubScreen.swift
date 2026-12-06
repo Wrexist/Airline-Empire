@@ -1,5 +1,6 @@
 import SwiftUI
 import RealityKit
+import os
 import AirlineEmpireCore
 
 /// Feature switch for the 1.1 Hub View (docs/HUB_VIEW_3D.md §8).
@@ -59,7 +60,7 @@ struct HubScreen: View {
                 HubLoadingView(dismiss: { dismiss() })
             }
         }
-        .animation(.smooth(duration: 0.45), value: model?.airport)
+        .animation(HubMotion.screen, value: model?.airport)
         .environment(\.colorScheme, .light)
         .preferredColorScheme(.light)
         .statusBarHidden(false)
@@ -75,11 +76,26 @@ struct HubScreen: View {
         .onChange(of: controller.lastRejection) { _, rejection in
             if let rejection { model?.upgradeRejected(rejection.message) }
         }
+        // The hubs panel's choice: a request on the model, not a closure
+        // into this view (`HubScreenModel.requestedHub`).
+        .onChange(of: model?.requestedHub) { _, next in
+            if let next { switchTo(next) }
+        }
         .onDisappear {
             model?.scene.pause(true)
             AEOrientation.unlock()
             // The map's bed comes back with the map.
             feedback.setHubSoundscape(nil)
+            // The model cache outlives the visit so the next opens fast. A
+            // small device does not keep all of it beside the map until a
+            // memory warning: a 4 GB one drops the CPU geometry (rebuilt
+            // at the next open), a 3 GB one the whole cache. 6 GB and up
+            // keep it all, for the fast reopen.
+            if HubDevice.isLowMemory {
+                HubModelCache.shared.empty()
+            } else if HubDevice.isReduced {
+                HubModelCache.shared.trim()
+            }
         }
     }
 
@@ -101,6 +117,11 @@ struct HubScreen: View {
     private func make() {
         guard let state = controller.snapshot, let catalog = controller.catalog,
               let spec = catalog.airport(code) else { return }
+        // The main-thread part of opening the hub, measurable in Instruments
+        // and by an `XCTOSSignpostMetric` ("HubBuild" in "Hub").
+        let signposter = OSSignposter(subsystem: "com.airlineempire.hub", category: "Hub")
+        let interval = signposter.beginInterval("HubBuild")
+        defer { signposter.endInterval("HubBuild", interval) }
         let facilities = state.playerAirline?.airportFacilities?[code] ?? AirportFacilities()
         let made = HubScreenModel(airport: code, spec: spec, facilities: facilities, uiTest: Self.isUITest)
         // The inspector opens beside the scene where there is room for it;
@@ -108,12 +129,16 @@ struct HubScreen: View {
         // callout). The window, not the device: iPhone Duo's inner display
         // has an iPad's room, and an iPad in Split View has a phone's.
         made.showsInspector = HubChromeMode(size: AEOrientation.windowSize) == .regular
-        made.switchHub = { next in switchTo(next) }
+        // Nothing handed to the model may capture this view (`self`): the
+        // view holds the `@State` box that holds the model, so a closure
+        // over it would be a cycle that keeps the model, the `ARView` and the
+        // whole scene alive after the hub closes (HUB-01). The hub switch is
+        // observed instead (`requestedHub`); these capture only what they use.
         // Upgrades from the hub are the Airport Services screen's command,
         // with the one facility moved up a level.
         let game = controller, hub = code
-        made.requestUpgrade = { kind, level in
-            guard let player = game.snapshot?.playerAirline else {
+        made.requestUpgrade = { [weak game] kind, level in
+            guard let game, let player = game.snapshot?.playerAirline else {
                 return CommandRejection(code: "airport.unavailable", message: "Start an airline first.")
             }
             // Against the plan, so a building already going up stays ordered.
@@ -209,7 +234,7 @@ private struct HubDashboard: View {
 
                 // World-anchored callouts, tags, labels, pins and pills, in
                 // the scene's own full-screen coordinates.
-                HubAnchorOverlay(model: model, store: model.anchors, mode: mode, insets: geo.safeAreaInsets)
+                HubAnchorOverlay(model: model, store: model.anchors, mode: mode)
 
                 switch mode {
                 case .regular: regular(geo.size)
@@ -469,41 +494,21 @@ private struct HubAnchorOverlay: View {
     let model: HubScreenModel
     let store: HubAnchorStore
     let mode: HubChromeMode
-    let insets: EdgeInsets
 
     var body: some View {
-        GeometryReader { full in
+        GeometryReader { _ in
             ForEach(store.items) { item in
-                let point = item.anchor.kind == .callout
-                    ? calloutCenter(item.point, size: full.size, insets: insets, mode: mode)
-                    : item.point
+                // A callout's point is already held clear of the chrome by
+                // the scene (`HubSceneController.calloutBox`), the one rule
+                // both the label placing and this drawing follow.
                 HubAnchorAppear {
                     anchored(item, mode: mode)
                 }
-                .position(x: point.x, y: point.y)
+                .position(x: item.point.x, y: item.point.y)
                 .allowsHitTesting(isTappable(item.anchor.kind))
             }
         }
         .ignoresSafeArea()
-    }
-
-    /// The callout floats over its aircraft but never under the chrome:
-    /// held between the KPI row and the timeline, and clear of the inspector
-    /// (reference shot B shows it whole, over the jet). Full-screen points.
-    private func calloutCenter(_ anchor: CGPoint, size: CGSize, insets: EdgeInsets, mode: HubChromeMode) -> CGPoint {
-        // The compact callout on a phone is one line and a bar.
-        let half = mode == .landscape ? CGSize(width: 110, height: 30) : CGSize(width: 118, height: 80)
-        let chromeTop: CGFloat = mode == .regular ? 214 : mode == .landscape ? 104 : 250
-        let chromeBottom: CGFloat = mode == .regular ? 170 : mode == .landscape ? 110 : 190
-        let chromeRight: CGFloat = mode == .regular && model.showsInspector ? 330
-            : mode == .landscape ? (model.showsInspector ? 312 : 64) : 12
-        let top = insets.top + chromeTop + half.height
-        let bottom = size.height - insets.bottom - chromeBottom - half.height
-        let left = insets.leading + 12 + half.width
-        let right = size.width - insets.trailing - chromeRight - half.width
-        let x = min(max(anchor.x, left), max(left, right))
-        let y = min(max(anchor.y - 60 - half.height, top), max(top, bottom))
-        return CGPoint(x: x, y: y)
     }
 
     private func isTappable(_ kind: HubAnchor.Kind) -> Bool {
@@ -565,9 +570,11 @@ private struct HubAnchorOverlay: View {
 }
 
 /// Scales and fades a label in the first time it shows, leaving its
-/// position to follow the world frame by frame.
+/// position to follow the world frame by frame. With Reduce Motion on it
+/// only fades.
 private struct HubAnchorAppear<Content: View>: View {
     let content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = false
 
     init(@ViewBuilder content: () -> Content) {
@@ -576,7 +583,7 @@ private struct HubAnchorAppear<Content: View>: View {
 
     var body: some View {
         content
-            .scaleEffect(shown ? 1 : 0.7)
+            .scaleEffect(shown || reduceMotion ? 1 : 0.7)
             .opacity(shown ? 1 : 0)
             .onAppear {
                 withAnimation(HubMotion.snap) { shown = true }

@@ -530,7 +530,7 @@ struct HubDropdown: View {
                         let current = airport.code == model.airport
                         Button {
                             withAnimation(HubMotion.panel) { model.panel = nil }
-                            if !current { model.switchHub?(airport.code) }
+                            if !current { model.requestHub(airport.code) }
                         } label: {
                             HStack(spacing: 10) {
                                 Text(airport.code.raw)

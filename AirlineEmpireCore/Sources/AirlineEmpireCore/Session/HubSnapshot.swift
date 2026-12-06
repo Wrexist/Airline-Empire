@@ -228,9 +228,15 @@ extension GameState {
             }
         }
 
+        // Grouped once, so each grounded aircraft reads its own flights
+        // instead of filtering every flight through the hub: the snapshot is
+        // rebuilt every tick, and a late-game fleet makes that planes × flights.
+        // Grouping keeps each aircraft's flights in `orderedFlightIDs` order.
+        let flightsByAircraft = Dictionary(grouping: hubFlights, by: \.aircraft)
+
         // Stage of an aircraft that is on the ground here.
         func stage(for plane: Aircraft, type: AircraftTypeSpec?) -> (HubTurnaroundStage?, Double, Flight?) {
-            let mine = hubFlights.filter { $0.aircraft == plane.id }
+            let mine = flightsByAircraft[plane.id] ?? []
             let turnaroundMinutes = Double(max(20, type?.turnaroundMinutes ?? 45))
             if let arrived = mine.first(where: { if case .turnaround = $0.phase { return $0.to == code } else { return false } }),
                case .turnaround(let until) = arrived.phase {
@@ -301,25 +307,31 @@ extension GameState {
         // full above that follows the slots other carriers hold.
         let busy = min(0.95, max(0.65, 0.6 + slotUse * 0.5))
         let target = Int((Double(layout.stands.count) * busy).rounded())
-        var jitter = HubJitter(code.raw + ".traffic")
-        // Spread background traffic across the piers rather than packing
-        // the first free stands.
-        for i in stride(from: free.count - 1, to: 0, by: -1) {
-            free.swapAt(i, jitter.int(i + 1))
-        }
+        // Every free stand draws from its own seed, never from a shared
+        // stream: a shuffle over the free list would shift with every
+        // aircraft that lands or leaves, and the whole apron would swap type
+        // and livery at each movement (each swap a rebuilt jet in the scene).
+        // The stands are ranked by their own draw — spreading the traffic
+        // across the piers rather than packing the first free stands — so
+        // a movement adds or removes one traffic jet and leaves the rest.
         let trafficTypes = catalog.orderedAircraftTypeCodes.compactMap { catalog.aircraftType($0) }
-        while occupants.count < target, !free.isEmpty {
-            let stand = free.removeFirst()
+        let stages: [HubTurnaroundStage?] = [.deboarding, .servicing, .servicing, .boarding, nil]
+        var seeded = free.map { stand -> (stand: HubStand, rank: UInt64, jitter: HubJitter) in
+            var jitter = HubJitter(code.raw + ".traffic.\(stand.index)")
+            return (stand, jitter.next(), jitter)
+        }
+        seeded.sort { $0.rank != $1.rank ? $0.rank < $1.rank : $0.stand.index < $1.stand.index }
+        for var entry in seeded.prefix(max(0, target - occupants.count)) {
+            let stand = entry.stand
             let fitting = trafficTypes.filter { categoryRank($0.category) <= categoryRank(stand.maxCategory) }
-            let type = fitting.isEmpty ? nil : fitting[jitter.int(fitting.count)]
-            let stages: [HubTurnaroundStage?] = [.deboarding, .servicing, .servicing, .boarding, nil]
+            let type = fitting.isEmpty ? nil : fitting[entry.jitter.int(fitting.count)]
             occupants.append(HubStandOccupant(
                 standIndex: stand.index, gate: stand.gate, aircraftID: nil, operatorKind: .traffic,
-                livery: Livery.allCases[jitter.int(Livery.allCases.count)],
+                livery: Livery.allCases[entry.jitter.int(Livery.allCases.count)],
                 category: type?.category ?? .narrowbody,
                 typeName: type.map { "\($0.manufacturer) \($0.model)" } ?? "Airliner",
-                registration: "", flight: nil, stage: stages[jitter.int(stages.count)],
-                stageProgress: jitter.unit()))
+                registration: "", flight: nil, stage: stages[entry.jitter.int(stages.count)],
+                stageProgress: entry.jitter.unit()))
         }
         occupants.sort { $0.standIndex < $1.standIndex }
 
