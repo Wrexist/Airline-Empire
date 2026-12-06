@@ -58,7 +58,9 @@ final class HorizonArrivalUITests: AEUITestCase {
         for attempt in 1...2 {
             let suggestion = app.buttons.matching(NSPredicate(
                 format: "label CONTAINS %@", "→")).firstMatch
-            guard tapWhenReady(suggestion) else {
+            // Optional by design: after the first route the briefing may
+            // have no second suggestion, and the board check below decides.
+            guard tapWhenReady(suggestion, required: false) else {
                 checkpoint("HZ-FEB-SUGGESTION-NO-TAP-\(attempt)")
                 break
             }

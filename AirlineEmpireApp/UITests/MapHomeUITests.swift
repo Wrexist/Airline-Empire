@@ -147,7 +147,10 @@ final class MapHomeUITests: AEUITestCase {
         openTab("Home")
         // Assignments materialise into flights at the next daily boundary.
         // At 1x, five real minutes reach only 20:00 on the founding day.
-        guard advanceMornings(until: "2030-01-02", cap: 1) else { return }
+        guard advanceMornings(until: "2030-01-02", cap: 1) else {
+            XCTFail("The sunrise control could not reach January 2.")
+            return
+        }
 
         // Speed selection is idempotent. A recorded 26.2 synthetic Pause
         // tap hit its reported frame but left 1x selected. Permit one

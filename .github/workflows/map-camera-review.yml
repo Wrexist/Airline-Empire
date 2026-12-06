@@ -1,6 +1,9 @@
 name: Map camera review
 on:
+  # Only PRs that target main, like ci.yml: a PR between feature branches
+  # is staging work and should not spend macOS minutes.
   pull_request:
+    branches: [main]
     paths:
       - '.github/workflows/map-camera-review.yml'
       - 'AirlineEmpireApp/Sources/Map/**'
@@ -26,8 +29,19 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 35
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      # The toolchain ios-testflight.yml archives with ("Select Xcode 26.6"),
+      # so captures show what ships; the simulator runtime stays pinned below.
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
+      # Before anything that shells out through xcrun: when the image drops
+      # the pinned Xcode, say so instead of failing on "path not found".
+      - name: Require the pinned Xcode
+        run: |
+          if [ ! -d "$DEVELOPER_DIR" ]; then
+            echo "::error::$DEVELOPER_DIR is not on this runner image. Move the pin here and in ios-testflight.yml together."
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
       - uses: actions/checkout@v5
         with:
           persist-credentials: false

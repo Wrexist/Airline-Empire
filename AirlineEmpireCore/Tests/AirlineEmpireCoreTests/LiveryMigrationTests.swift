@@ -75,7 +75,7 @@ struct LiveryMigrationTests {
         #expect(restored.clock.tickCount == original.clock.tickCount)
         #expect(restored.routes.count == original.routes.count)
         #expect(restored.aircraft.count == original.aircraft.count)
-        for (id, airline) in original.airlines {
+        for id in original.airlines.keys {
             #expect(restored.ledger.balance(of: id) == original.ledger.balance(of: id))
         }
     }

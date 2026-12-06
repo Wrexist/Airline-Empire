@@ -9,7 +9,11 @@ final class LaunchClipCaptureUITests: AEUITestCase {
         let save = try XCTUnwrap(bundle.url(forResource: "store-campaign", withExtension: "json"))
         launch(appearance: .dark, arguments: ["-AEUITestLoadSave", save.path,
                                              "-AEUITestDarkAppearance"])
-        guard let home = waitForTab("Home", timeout: 30), tapWhenReady(home) else { return }
+        guard let home = waitForTab("Home", timeout: 30) else {
+            XCTFail("The saved campaign never reached the Home tab.")
+            return
+        }
+        guard tapWhenReady(home) else { return }
         let normal = app.buttons["Normal speed"]
         guard require(normal, "the live simulation speed"), tapWhenReady(normal) else { return }
         hold("network")

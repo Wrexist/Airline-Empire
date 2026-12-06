@@ -108,6 +108,7 @@ struct StatTile: View {
     let label: String
     let value: String
     var trend: Trend = .neutral
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     enum Trend { case up, down, neutral }
 
@@ -120,7 +121,10 @@ struct StatTile: View {
             HStack(spacing: AETheme.spacingXS) {
                 Text(value)
                     .font(AEType.metric)
-                    .lineLimit(1)
+                    // One line at standard sizes; at accessibility sizes a
+                    // long figure ("−$1.25M") wraps rather than ending in
+                    // "…" — the single column has the height to spare.
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     .minimumScaleFactor(0.8)
                     .contentTransition(.numericText())
                 switch trend {
@@ -359,13 +363,9 @@ struct SpeedControl: View {
     @Namespace private var indicator
 
     /// `-AEUITestSunriseWeek` on the command line: the UI journeys ask for
-
     /// the week control (see the sunrise button).
-
     private static let sunriseWeekRequested =
-
         ProcessInfo.processInfo.arguments.contains("-AEUITestSunriseWeek")
-
 
     private static let speeds: [SimSpeed] = [.paused, .x1, .x4, .x16]
 
@@ -434,6 +434,13 @@ struct SpeedControl: View {
         .aeGlass(in: Capsule(style: .continuous))
         .aeAnimation(AEMotion.selection, value: controller.speed)
         .aeFeedback(.uiSelect, on: controller.speed)
+        // Capped at the first accessibility size. Five or six 44-pt buttons
+        // in one row cannot grow with the text: on the map the capsule is
+        // `.fixedSize(horizontal: true)`, so at AX3–AX5 on a 375-pt phone it
+        // ran past the screen edge, and the Briefing's principal slot is
+        // about 236 pt. The glyphs stay legible at AX1, and every button
+        // keeps its VoiceOver label and Large Content Viewer.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private func label(for speed: SimSpeed) -> String {
@@ -514,7 +521,9 @@ struct TimeMenuButton: View {
         guard let date = controller.snapshot?.currentDate else {
             return Self.name(for: controller.speed)
         }
-        return "\(Format.date(date)), \(Self.name(for: controller.speed))"
+        // The spelled date: VoiceOver reads the ISO "2031-03-14" as numbers
+        // and dashes.
+        return "\(Format.longDate(date)), \(Self.name(for: controller.speed))"
     }
 
     static func name(for speed: SimSpeed) -> String {
@@ -603,7 +612,9 @@ struct AEChip: View {
             Text(text)
                 .font(.caption)
         }
-        .foregroundStyle(.secondary)
+        // The token, not `.secondary`: the system's secondary label is about
+        // 3.3:1 on the light card, `mutedText` 4.88:1 (audit DS-06).
+        .foregroundStyle(AETheme.mutedText)
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .background(Color.primary.opacity(0.06), in: Capsule())
@@ -972,13 +983,16 @@ struct AEManagementSummary: View {
 
 struct AECompactMetric: View {
     let metric: AEMetric
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(metric.value)
                 .font(.system(.title3, design: .rounded))
                 .fontWeight(metric.emphasised ? .bold : .semibold)
-                .lineLimit(1)
+                // Wrap rather than truncate at accessibility sizes, as
+                // `StatTile` does.
+                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 .minimumScaleFactor(0.8)
                 .foregroundStyle(metric.tint ?? .primary)
                 .contentTransition(.numericText())
