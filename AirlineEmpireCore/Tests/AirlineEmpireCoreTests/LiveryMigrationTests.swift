@@ -203,3 +203,44 @@ struct LiveryMigrationTests {
         #expect(try await run(.azure) == (try await run(.gold)))
     }
 }
+
+/// Saves an older engine really wrote (CORE-16).
+///
+/// The strip tests above build their "old" payloads by encoding today's
+/// `GameState` and removing the documented keys, so a field added later
+/// without a migration would still be present and the test would pass while
+/// real old saves broke. These files were written by the v12 engine
+/// (`ae-rival-probe --save`, tasks/TECH_DEBT.md TD-028) and are read from
+/// the UI test bundle's fixtures rather than copied, so there is one copy to
+/// regenerate. No v10 file survives anywhere (the repository history is one
+/// squashed commit), so v12 is the oldest real shape available.
+@Suite("Real older saves")
+struct RealOlderSaveTests {
+    static let fixtures = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()     // AirlineEmpireCoreTests
+        .deletingLastPathComponent()     // Tests
+        .deletingLastPathComponent()     // AirlineEmpireCore
+        .deletingLastPathComponent()     // repository root
+        .appendingPathComponent("AirlineEmpireApp/UITests/Fixtures", isDirectory: true)
+
+    @Test("A real v12 save opens on the shipped content and runs a month cleanly")
+    func realV12SaveLoadsAndRuns() throws {
+        let url = Self.fixtures.appendingPathComponent("rival-pressure-retreat.json")
+        let data = try Data(contentsOf: url)
+        let envelope = try JSONDecoder().decode(SaveEnvelope.self, from: data)
+        #expect(envelope.formatVersion == 12, "The fixture was regenerated: find another real v12 file")
+        let catalog = try #require(ContentCatalog.shipped)
+        let state = try JSONSaveCodec(catalog: catalog).decode(data)
+        #expect(state.playerAirline != nil)
+        #expect(state.integrityViolations().isEmpty)
+
+        let engine = SimulationEngine(state: state, systems: GamePipeline.standard(),
+                                      catalog: catalog)
+        engine.advance(ticks: Fixtures.ticksPerDay * 30)
+        #expect(engine.state.integrityViolations().isEmpty)
+        #expect(engine.state.clock.tickCount == state.clock.tickCount + Int64(Fixtures.ticksPerDay * 30))
+        // And it saves and reopens in today's format.
+        let codec = JSONSaveCodec(catalog: catalog)
+        #expect(try codec.decode(codec.encode(engine.state)) == engine.state)
+    }
+}

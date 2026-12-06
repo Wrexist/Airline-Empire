@@ -41,7 +41,9 @@ Application Support/AirlineEmpire/
       current.aesave          // latest good save
       backup-1.aesave         // previous good save (rolled)
       backup-2.aesave
-      meta.json               // slot metadata for the load screen (airline name, date, net worth, playtime)
+      daily.aesave            // restore point refreshed at most once per real day
+      quarantine-*.aesave     // generations a recovery set aside (newest 3 kept, never loaded)
+      meta.json               // slot metadata for the load screen + catch-up anchor (`savedAt`)
   autosave/  (same shape)
   analytics/ (bounded local metrics; loss-tolerable)
   settings.json               // app settings, not game state
@@ -54,7 +56,17 @@ Application Support/AirlineEmpire/
 2. Write to `current.aesave.tmp` in the same directory.
 3. `fsync` file, rename over rotation: `backup-1 → backup-2`,
    `current → backup-1`, `tmp → current` (rename is atomic on APFS/ext4).
-4. Update `meta.json` last (it is derivable; corruption of meta is cosmetic).
+4. Refresh `daily.aesave` (same tmp → fsync → rename) if it is missing or a
+   real day old. The rolled backups are seconds apart at 16x; this one is not.
+5. Update `meta.json` last, atomically. It is derivable, but its `savedAt`
+   anchors offline catch-up, so a failed write removes the stale meta rather
+   than leaving the previous save's. A save skipped because nothing changed
+   still moves `savedAt` (`FileSaveStore.touchMeta`).
+6. `fsync` the slot directory, so the renames themselves are durable.
+
+Before any of this, `SaveManager.validate` refuses a state the loader would
+refuse (integrity violation, unknown content), so a bad state never rotates
+good generations out. Export runs the same check.
 
 A kill at any step leaves at least one intact prior save. Repeated saves are
 bounded I/O (no append-forever files).
@@ -71,9 +83,13 @@ bounded I/O (no append-forever files).
 ## 5. Load protocol
 
 1. Read `current.aesave`; verify magic + checksum; decode envelope.
-2. If damaged → try `backup-1`, then `backup-2`; report honestly to the
-   player which generation loaded ("Restored from backup — you may have lost
-   ~X of play").
+2. If damaged → try `backup-1`, then `backup-2`, then `daily`; report
+   honestly to the player which generation loaded ("Restored from backup —
+   you may have lost ~X of play"). A win past broken generations moves them
+   to `quarantine-*` and the good ones up, so the next save never rotates a
+   broken file over a good backup. A newer format, or content this build
+   does not have, refuses the slot outright instead of falling back (an older
+   backup would be loaded and then overwrite the newer save).
 3. If `formatVersion < current` → run migration chain vN→vN+1→… Each
    migration is a pure function over the *decoded generic form* (JSON tree),
    registered in one table, individually unit-tested against a fixture save
@@ -91,6 +107,12 @@ bounded I/O (no append-forever files).
 The player is never shown "everything is fine" over a recovered/backup load,
 and never loses more than the backup window silently. Corruption events are
 recorded in local analytics for Phase 19/22 review.
+
+A failing save is said while it matters: the session publishes `SaveHealth`
+after every attempt, and the game shows a non-modal banner after two
+failures in a row (or one no retry can fix), with retry and export where
+they can help. Player-facing errors are sentences (`SaveError.errorDescription`,
+`SaveFailure`); decoder detail goes to the device log only.
 
 ## 7. Explicit non-goals
 

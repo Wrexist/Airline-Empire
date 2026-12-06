@@ -76,6 +76,73 @@ struct PersistenceTests {
         }
     }
 
+    /// The player sees a sentence, not a `DecodingError` dump (CORE-02);
+    /// the dump stays available for logs.
+    @Test func unreadableFilesExplainThemselvesPolitely() throws {
+        let valid = try JSONSaveCodec().encode(Fixtures.newState())
+        let notASave = try JSONSerialization.data(withJSONObject: ["a": 1])
+        let wrongPayload = try Self.rechecksummed(valid) { payload in
+            payload = ["clock": "not a clock"]
+        }
+        for data in [Data("hello".utf8), notASave, wrongPayload] {
+            do {
+                _ = try JSONSaveCodec().decode(data)
+                Issue.record("Decoded something that is not a save")
+            } catch let error as SaveError {
+                let text = try #require(error.errorDescription)
+                for leak in ["DecodingError", "Envelope", "CodingKeys", "undecodable"] {
+                    #expect(!text.contains(leak), "\(text)")
+                }
+                #expect(text.contains("damaged"))
+                #expect(error.technicalDetail.contains("undecodable"))
+            }
+        }
+    }
+
+    /// Ring capacities are decoded fields; a hand-edited file with a zero or
+    /// negative one is refused instead of trapping on the first tick
+    /// (CORE-11).
+    @Test func nonPositiveRingCapacitiesAreRefused() throws {
+        let valid = try JSONSaveCodec().encode(Fixtures.newState())
+        let edits: [(inout [String: Any]) -> Void] = [
+            { payload in
+                var log = payload["eventLog"] as! [String: Any]
+                log["capacity"] = 0
+                payload["eventLog"] = log
+            },
+            { payload in
+                var ledger = payload["ledger"] as! [String: Any]
+                ledger["recentCapacity"] = -1
+                payload["ledger"] = ledger
+            },
+        ]
+        for edit in edits {
+            let edited = try Self.rechecksummed(valid, edit)
+            #expect(throws: SaveError.self) { _ = try JSONSaveCodec().decode(edited) }
+        }
+        // Control: the untouched payload, re-checksummed the same way, loads.
+        #expect(throws: Never.self) {
+            _ = try JSONSaveCodec().decode(try Self.rechecksummed(valid) { _ in })
+        }
+    }
+
+    /// Edits a save's payload JSON and recomputes the checksum, as anyone
+    /// with a text editor and FNV-1a can.
+    static func rechecksummed(_ save: Data,
+                              _ edit: (inout [String: Any]) -> Void) throws -> Data {
+        let envelopeObject = try JSONSerialization.jsonObject(with: save)
+        var envelope = try #require(envelopeObject as? [String: Any])
+        let encoded = try #require(envelope["payload"] as? String)
+        let payloadData = try #require(Data(base64Encoded: encoded))
+        let payloadObject = try JSONSerialization.jsonObject(with: payloadData)
+        var payload = try #require(payloadObject as? [String: Any])
+        edit(&payload)
+        let edited = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        envelope["payload"] = edited.base64EncodedString()
+        envelope["checksum"] = NSNumber(value: StableHash.fnv1a(edited))
+        return try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys])
+    }
+
     @Test func deterministicEncoding() throws {
         // Sorted-keys JSON: same state -> same bytes -> stable stateHash.
         let state = Fixtures.newState(seed: 11)
