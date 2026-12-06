@@ -162,9 +162,20 @@ struct CompetitorAITests {
         // within a few decision cycles.
         let (engine, player) = try AIFixtures.world(competitors: 3)
         engine.advance(ticks: Fixtures.ticksPerDay * 45)
-        guard let aiRoute = engine.state.routes.values.first(where: {
-            engine.state.airlines[$0.airline]?.kind == .ai
-        }) else {
+        // In route order, and one the player's MR180 can actually reach from
+        // ARN: an aircraft that can never get to a route is refused now
+        // (CORESIM-01), and picking from an unordered dictionary made the
+        // attacked market differ from run to run.
+        let catalog = engine.catalog
+        let range = try #require(catalog.aircraftType("MR180")).rangeKm
+        guard let aiRoute = engine.state.orderedRouteIDs.compactMap({ engine.state.routes[$0] })
+            .first(where: { route in
+                engine.state.airlines[route.airline]?.kind == .ai
+                    && route.distanceKm <= range
+                    && [route.origin, route.destination].contains {
+                        (catalog.distanceKm("ARN", $0) ?? .max) <= range
+                    }
+            }) else {
             Issue.record("No AI route to attack"); return
         }
         let originalFare = aiRoute.ticketPrice
@@ -180,8 +191,8 @@ struct CompetitorAITests {
             $0.airline == player
                 && $0.sameMarket(origin: aiRoute.origin, destination: aiRoute.destination)
         }!.id
-        _ = engine.applyNow(AssignAircraftToRouteCommand(
-            airline: player, route: playerRoute, aircraftID: attacker))
+        #expect(engine.applyNow(AssignAircraftToRouteCommand(
+            airline: player, route: playerRoute, aircraftID: attacker)) == .applied)
 
         engine.advance(ticks: Fixtures.ticksPerDay * 21) // ≥ 2 decision cycles
         let after = engine.state.routes[aiRoute.id]

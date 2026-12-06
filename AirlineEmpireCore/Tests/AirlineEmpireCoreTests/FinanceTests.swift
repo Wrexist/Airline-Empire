@@ -339,8 +339,12 @@ struct SolvencyTests {
         #expect(after.aircraft[aircraftOn[1]] == nil)
         #expect(after.aircraft[aircraftOn[2]]?.assignedRoute == routes[2])
         #expect(after.aircraft[aircraftOn[3]]?.assignedRoute == routes[3])
-        #expect(after.routes[routes[0]]?.assignedAircraft.isEmpty == true)
-        #expect(after.routes[routes[1]]?.assignedAircraft.isEmpty == true)
+        // The two routes the shedding emptied close rather than hold their
+        // slots and route payroll with nothing to fly them (CORESIM-11).
+        #expect(after.routes[routes[0]] == nil)
+        #expect(after.routes[routes[1]] == nil)
+        #expect(after.routes[routes[2]] != nil)
+        #expect(after.routes[routes[3]] != nil)
         // No early-return penalty on the lease the administrator returned.
         #expect(!after.ledger.recent.contains { $0.category == .leasePenalty })
         #expect(after.ledger.recent.contains {

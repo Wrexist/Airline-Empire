@@ -63,7 +63,9 @@ public struct FleetComfortSnapshot: Equatable, Sendable {
 
     public static func make(airline: AirlineID, state: GameState,
                             catalog: ContentCatalog) -> Self? {
-        let fleet = state.fleet(of: airline)
+        // The aircraft the comfort component is measured on, so the screen
+        // and the drift cannot disagree.
+        let fleet = ReputationSystem.comfortFleet(of: airline, state: state)
         guard !fleet.isEmpty else { return nil }
         var seats = 0.0, comfort = 0.0, premiumSeats = 0.0, upgradeLevels = 0.0
         for aircraft in fleet {

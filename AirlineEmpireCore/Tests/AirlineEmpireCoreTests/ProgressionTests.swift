@@ -50,7 +50,11 @@ struct ProgressionTests {
                 $0.owner == airline && $0.assignedRoute == nil }!.id
             _ = engine.applyNow(OpenRouteCommand(
                 airline: airline, origin: "ARN", destination: AirportCode(destination),
-                dailyRoundTrips: 2, ticketPrice: Money.dollars(79)))
+                // One round trip a day, not two: route profit now carries
+                // passenger service (CORESIM-06), and a second MR180
+                // rotation on ARN–HEL flew ~30% full and closed its month a
+                // few thousand dollars short of profitable.
+                dailyRoundTrips: 1, ticketPrice: Money.dollars(79)))
             let route = engine.state.routes.values.first {
                 $0.destination == AirportCode(destination) }!.id
             _ = engine.applyNow(AssignAircraftToRouteCommand(

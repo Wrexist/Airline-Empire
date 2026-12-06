@@ -138,7 +138,7 @@ public struct SolvencySystem: SimulationSystem {
     ///    without penalty.
     ///
     /// Selling stops the moment the balance is back at zero, so the
-    /// stronger routes keep flying. An airframe working a flight (boarding
+    /// stronger routes keep flying; a route left with no aircraft closes. An airframe working a flight (boarding
     /// to the end of its turnaround) is left alone, as unassigning it would
     /// be refused. Every list is in id or route order, so the same world
     /// always sheds the same aeroplanes.
@@ -175,14 +175,30 @@ public struct SolvencySystem: SimulationSystem {
                 state.ledger.post(airline: airline.id, category: .aircraftSale,
                                   amount: proceeds, at: context.current,
                                   memo: "Fire sale, \(spec.model)")
-                context.emit(.aircraftSold(id: aircraftID, proceeds: proceeds))
+                // The airline rides on the event: `release` deletes the
+                // aircraft this tick, so the feed cannot find its owner.
+                context.emit(.aircraftSold(id: aircraftID, proceeds: proceeds,
+                                           airline: airline.id))
             case .leased:
                 // The administrator hands the airframe back; the lessor
                 // waives the early-return penalty rather than rank behind
                 // the other creditors for it.
-                context.emit(.leaseReturned(id: aircraftID, penalty: .zero))
+                context.emit(.leaseReturned(id: aircraftID, penalty: .zero,
+                                            airline: airline.id))
             }
             Self.release(aircraft, state: &state)
+        }
+
+        // A route the shedding emptied would go on holding its slots at both
+        // ends and drawing route payroll with nothing to fly it, so it
+        // closes as the player's own closure would: flights, slots, the
+        // progression it counted toward, the market-left record. A route the
+        // airline had already left without aircraft is its own choice and
+        // stays.
+        for route in weakestFirst where !route.assignedAircraft.isEmpty {
+            guard let now = state.routes[route.id], now.assignedAircraft.isEmpty else { continue }
+            CloseRouteCommand(airline: airline.id, route: route.id)
+                .apply(state: &state, context: context)
         }
 
         airline.reputation.applyScar(

@@ -150,6 +150,9 @@
   "boomRushRewardPerPax": {
    "cents": 4000
   },
+  "boomRushRewardCap": {
+   "cents": 100000000
+  },
   "boomRushRewardFloor": {
    "cents": 25000000
   },

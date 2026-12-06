@@ -263,9 +263,10 @@ struct ServiceDemandTests {
         let estimate = DemandSystem.serviceDemand(
             origin: "MET", destination: "COS", spec: spec, roundTripsPerDay: 3,
             fareRatio: 1.0,
-            // A route with no history reports a perfect operations record,
-            // which is what the engine will read on day one.
-            operationsScore: 1.0, reputationMultiplier: reputation,
+            // A route with no history is credited with the unproven
+            // operations score, by the engine on day one as by the estimate.
+            operationsScore: DemandSystem.unprovenOperationsScore,
+            reputationMultiplier: reputation,
             incumbents: others, state: state, catalog: catalog)
 
         // One day of the real pipeline.
