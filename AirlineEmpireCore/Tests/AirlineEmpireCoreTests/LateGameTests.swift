@@ -156,7 +156,13 @@ struct LateGameTests {
 
     /// Long-horizon determinism: the flagship invariant has to survive a
     /// decade, not just a season.
-    @Test func aDecadeIsDeterministic() throws {
+    ///
+    /// Two ten-year worlds, about as much work as
+    /// `tenYearWorldRemainsStableAndContested`, so the same 40-minute limit:
+    /// with none, a hang ran until the job's own timeout. CI runs it in the
+    /// `core-decade` job, not in the parallel batch (TD-034).
+    @Test(.timeLimit(.minutes(40)))
+    func aDecadeIsDeterministic() throws {
         let (first, _) = try decadeWorld(seed: 20260826, routes: 4)
         let (second, _) = try decadeWorld(seed: 20260826, routes: 4)
         first.advance(ticks: Fixtures.ticksPerYear * 10)

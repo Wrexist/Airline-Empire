@@ -3,13 +3,21 @@ import AirlineEmpireCore
 @testable import AirlineEmpire
 
 final class LaunchSafetyTests: XCTestCase {
+    /// Thirty seconds, polled every 20 ms. It was 250 polls — a 5 s cap on
+    /// a campaign load, on hosted simulators where Launch safety's unit
+    /// bundle took 411 s — so a slow runner could fail save/load tests for
+    /// timing alone (audit CI-08). A fast load still returns on its first
+    /// polls; only a genuinely stuck one waits out the cap.
     @MainActor
-    private func waitForGame(_ controller: GameController) async throws {
-        for _ in 0..<250 {
+    private func waitForGame(_ controller: GameController,
+                             timeout: Duration = .seconds(30)) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while clock.now < deadline {
             if controller.snapshot?.playerAirline != nil { return }
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTFail("Campaign did not finish loading")
+        XCTFail("Campaign did not finish loading within \(timeout)")
     }
 
     @MainActor

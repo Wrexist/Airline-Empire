@@ -51,6 +51,20 @@ final class HubViewUITests: AEUITestCase {
         add(shot)
     }
 
+    /// Wait for a hub element by identifier, as an assertion. Replaces the
+    /// fixed sleeps that preceded `exists` checks (audit CI-07): on a slow
+    /// runner the sleep lost the race and the check failed for timing alone.
+    /// The short settles left in this file are for the camera, which has no
+    /// accessibility signal, and only ever precede a frame, never a check.
+    @discardableResult
+    private func waitForHub(_ identifier: String, _ what: String,
+                            timeout: TimeInterval = 15,
+                            file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let found = app.descendants(matching: .any)[identifier].waitForExistence(timeout: timeout)
+        XCTAssertTrue(found, "\(what) (\(identifier)) never appeared.", file: file, line: line)
+        return found
+    }
+
     private func shot(_ name: String, _ id: String) {
         let button = app.buttons["ae-hub-shot-\(id)"]
         require(button, "shot button \(id)")
@@ -76,9 +90,9 @@ final class HubViewUITests: AEUITestCase {
         let insights = app.buttons["ae-hub-insights"]
         require(insights, "insights button")
         insights.tap()
-        Thread.sleep(forTimeInterval: 2)
+        waitForHub("ae-hub-insights-panel", "the insights panel")
+        Thread.sleep(forTimeInterval: 1)
         frame("HUB-07-insights")
-        XCTAssertTrue(app.descendants(matching: .any)["ae-hub-insights-panel"].exists)
         // The routes page: each route's load factor, trips and profit.
         let routes = app.buttons["Routes"]
         if routes.exists {
@@ -91,7 +105,7 @@ final class HubViewUITests: AEUITestCase {
         // tap on the world, as a player would; the Insights › Airline row
         // is the fallback.
         insights.tap()
-        Thread.sleep(forTimeInterval: 1)
+        _ = app.descendants(matching: .any)["ae-hub-insights-panel"].waitForNonExistence(timeout: 5)
         let daylight = app.buttons["ae-hub-daylight"]
         if daylight.exists {
             daylight.tap()
@@ -102,16 +116,15 @@ final class HubViewUITests: AEUITestCase {
             site.tap()
         } else {
             insights.tap()
-            Thread.sleep(forTimeInterval: 1)
+            waitForHub("ae-hub-insights-panel", "the insights panel")
             insightsAirlineSegment.tap()
-            Thread.sleep(forTimeInterval: 1)
             let lounge = app.buttons["ae-hub-facility-lounge"]
             require(lounge, "lounge row")
             lounge.tap()
         }
-        Thread.sleep(forTimeInterval: 3)
+        waitForHub("ae-hub-upgrade-card", "the upgrade card")
+        Thread.sleep(forTimeInterval: 2)
         frame("HUB-09-upgrade")
-        XCTAssertTrue(app.descendants(matching: .any)["ae-hub-upgrade-card"].exists)
         // Order it (two taps: arm, confirm): the works go up on the site and
         // the card follows them until it opens, days later.
         var build = app.buttons["ae-hub-upgrade-build"]
@@ -171,33 +184,35 @@ final class HubViewUITests: AEUITestCase {
         require(app.descendants(matching: .any)["ae-hub-toast"], "opening toast", timeout: 40)
         Thread.sleep(forTimeInterval: 1.4)
         frame("HUB-12-ceremony")
-        Thread.sleep(forTimeInterval: 5)
+        waitForHub("ae-hub-upgrade-progress", "the opened lounge's progress")
+        Thread.sleep(forTimeInterval: 3)
         frame("HUB-13-opened")
-        XCTAssertTrue(app.descendants(matching: .any)["ae-hub-upgrade-progress"].exists)
         // Every stage of the works from the overview.
         let close = app.buttons["Close upgrade"]
-        if close.exists { close.tap() }
-        Thread.sleep(forTimeInterval: 1)
+        if close.exists {
+            close.tap()
+            _ = close.waitForNonExistence(timeout: 5)
+        }
         shot("HUB-14-works", "overview")
         // The status and the hub's story in Insights › Airline, then the
         // hangar's card from its row: its stage, progress and opening day.
         let insights = app.buttons["ae-hub-insights"]
         require(insights, "insights button")
         insights.tap()
-        Thread.sleep(forTimeInterval: 1)
+        waitForHub("ae-hub-insights-panel", "the insights panel")
         let airline = insightsAirlineSegment
         require(airline, "Airline tab")
         airline.tap()
-        Thread.sleep(forTimeInterval: 1.5)
+        waitForHub("ae-hub-status", "the hub status")
+        Thread.sleep(forTimeInterval: 0.5)
         frame("HUB-15-status")
-        XCTAssertTrue(app.descendants(matching: .any)["ae-hub-status"].exists)
         let hangar = app.buttons["ae-hub-facility-hangar"]
         for _ in 0..<3 where !hangar.isHittable { app.descendants(matching: .any).matching(identifier: "ae-hub-insights-panel").firstMatch.swipeUp() }
         if hangar.waitForExistence(timeout: 5) {
             hangar.tap()
-            Thread.sleep(forTimeInterval: 3)
+            waitForHub("ae-hub-upgrade-progress", "the hangar's progress")
+            Thread.sleep(forTimeInterval: 2)
             frame("HUB-16-hangar-works")
-            XCTAssertTrue(app.descendants(matching: .any)["ae-hub-upgrade-progress"].exists)
         }
         XCUIDevice.shared.orientation = .portrait
     }

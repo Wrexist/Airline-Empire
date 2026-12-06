@@ -174,12 +174,13 @@ final class FreeTierUITests: AEUITestCase {
     func testSuccessfulSaveShowsSessionSummary() {
         launch(appearance: .light, arguments: ["-AEUITestFree"])
         guard foundAirline(), openBriefing() else { return }
+        // Every tap in this journey waits for a hittable control (audit
+        // CI-06): bare taps here were the Launch-safety flake sources, on
+        // runners TD-037 measured 1.7-4x slower than a desk.
         let settings = app.buttons["Settings"]
-        guard require(settings, "Settings") else { return }
-        settings.tap()
+        guard require(settings, "Settings"), tapWhenReady(settings) else { return }
         let save = app.buttons["Save and quit to menu"]
-        guard scrollUntil(save, "Save and quit to menu") else { return }
-        save.tap()
+        guard scrollUntil(save, "Save and quit to menu"), tapWhenReady(save) else { return }
         let report = app.descendants(matching: .any)["ae-session-report"]
         XCTAssertTrue(report.waitForExistence(timeout: 15))
         let caption = app.staticTexts["Since you opened this campaign"]
@@ -202,7 +203,7 @@ final class FreeTierUITests: AEUITestCase {
         XCTAssertTrue(lockedFound.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Extra airlines require Pro. Your current save stays safe."].exists)
         checkpoint("MENU-free-extra-airline")
-        app.buttons["Menu"].tap()
+        guard tapWhenReady(app.buttons["Menu"]) else { return }
         let resume = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "ae-menu-continue-")).firstMatch
         guard revealMenuControl(resume, "Continue after leaving the founding draft"), tapWhenReady(resume) else { return }
         XCTAssertNotNil(waitForTab("Home", timeout: 15), "The saved airline must still resume")
@@ -211,10 +212,10 @@ final class FreeTierUITests: AEUITestCase {
     func testFreePlayerReachesGameWithoutFoundingPaywall() {
         launch(appearance: .light, arguments: ["-AEUITestFree"])
         guard foundAirline() else { return }
-        XCTAssertNotNil(waitForTab("Home", timeout: 8))
+        XCTAssertNotNil(waitForTab("Home", timeout: 15))
         XCTAssertFalse(app.buttons["ae-paywall-buy"].exists,
                        "The first Pro offer must wait until the player completes a flight.")
-        XCTAssertTrue(app.buttons["Advance to next morning"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Advance to next morning"].waitForExistence(timeout: 15))
         capture("FREE-first-airline-before-first-flight")
     }
 }

@@ -68,7 +68,6 @@ struct AircraftContentTests {
 
     @Test("Small aircraft are the thirsty ones per seat, not the big ones")
     func regionalAircraftAreThirstiestPerSeat() throws {
-        let catalog = try ContentCatalog.loadBundled()
         let all = try specs()
         func mean(_ category: AircraftCategory) -> Double {
             let values = all.filter { $0.category == category }.map(\.fuelBurnPerSeatKm)

@@ -62,7 +62,7 @@ on:
           compile is what a pull request gets (~2 min: does it build);
           smoke adds the eight-test subset a merge to main gets (~10 min);
           full runs every journey class and the performance measurements on
-          four runners. Full is what you want before a release or after
+          five runners. Full is what you want before a release or after
           touching the map, the shell or the campaign.
         type: choice
         options: [compile, smoke, acquisition, onboarding, briefing, full]
@@ -93,9 +93,15 @@ on:
         type: boolean
         default: false
 
+# A newer push to a pull request supersedes the older run, so cancel that.
+# Never cancel on main: merging two PRs back to back cancelled the first
+# merge's gate (run 39182432781) and that commit never got a verdict. Each
+# main commit gets its own group (its SHA), so it is neither cancelled nor
+# replaced while pending; a release's workflow_call is not a pull_request,
+# so it is never cancelled either.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.runtime || 'latest' }}-${{ inputs.xcode || 'default' }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}-${{ inputs.runtime || 'latest' }}-${{ inputs.xcode || 'default' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -182,6 +188,12 @@ jobs:
         env:
           VALIDATION_SUITE: ${{ inputs.suite }}
           DECADE_TEST: tenYearWorldRemainsStableAndContested
+          # Also run in `core-decade`, not here (TD-034 residual). Main run
+          # 39184220556 still took 1,513 s in this step: these two simulate
+          # two ten-year worlds and three four-year worlds, and while they
+          # held the runner the one-second tests finished at 741 s, starved.
+          DETERMINISM_TEST: aDecadeIsDeterministic
+          ARCHETYPE_TEST: archetypeParityAndSanity
         run: |
           set -o pipefail
           # Focused UI follow-ups still verify the onboarding state model.
@@ -201,7 +213,8 @@ jobs:
           # The ten-year world runs in its own job below (TD-034): it was half
           # of this step's wall clock, and every time limit in the batch was
           # measuring its contention rather than the test it guarded.
-          swift test --skip "$ISOLATED_TEST" --skip "$DECADE_TEST"
+          swift test --skip "$ISOLATED_TEST" --skip "$DECADE_TEST" \
+            --skip "$DETERMINISM_TEST" --skip "$ARCHETYPE_TEST"
 
       # Release is what ships, and Swift 6 strict concurrency diagnostics
       # differ between configurations. `-warnings-as-errors` holds the
@@ -228,8 +241,10 @@ jobs:
     name: Core (ten-year world)
     runs-on: ubuntu-24.04
     container: swift:6.0.3-jammy
-    # Build plus 868 s of work, with the test's own 40-minute limit inside.
-    timeout-minutes: 55
+    # Build plus 868 s of work, with the test's own 40-minute limit inside,
+    # then the two long tests above in parallel (447 s and about a decade's
+    # worth, MEASURED alone on the session container; CI runners are faster).
+    timeout-minutes: 75
     defaults:
       run:
         working-directory: AirlineEmpireCore
@@ -282,6 +297,87 @@ jobs:
           set -o pipefail
           swift test --filter "$DECADE_TEST" 2>&1 | tee decade-test.log
           grep -Eq 'Test run with 1 test passed' decade-test.log
+
+      # The other two long simulations the Core job skips (TD-034 residual):
+      # a ten-year determinism check and the four-year archetype bench over
+      # three seeds. Two tests alone on a runner barely contend, so their
+      # time limits measure the tests again. After the decade, not beside
+      # it, so the decade keeps the runner to itself as above.
+      - name: Long determinism and balance tests (debug)
+        if: steps.changes.outputs.test == 'true' && inputs.suite != 'onboarding' && inputs.suite != 'briefing'
+        shell: bash
+        env:
+          DETERMINISM_TEST: aDecadeIsDeterministic
+          ARCHETYPE_TEST: archetypeParityAndSanity
+        run: |
+          set -o pipefail
+          swift test --filter "$DETERMINISM_TEST" --filter "$ARCHETYPE_TEST" 2>&1 | tee long-tests.log
+          grep -Eq 'Test run with 2 tests passed' long-tests.log
+
+  # ── 1c · Zero warnings, test target and newer compiler included ───────────
+  #
+  # The Core job's `-warnings-as-errors` covers only the release build of the
+  # library, so the test target collected three warnings nobody saw (audit
+  # CORE-01). The 6.0.3 leg builds the tests with warnings as errors and is a
+  # gate. The app compiles Core with Xcode 26.6's newer Swift, whose
+  # concurrency diagnostics differ from 6.0.3's (CI-12); the 6.2 leg builds
+  # with that compiler. It reports without blocking until it has been green
+  # on main once — then drop its `experimental` flag. The Core job's cache is
+  # not used: different flags rebuild everything anyway.
+  core-warnings:
+    name: Core (zero warnings · Swift ${{ matrix.swift }})
+    runs-on: ubuntu-24.04
+    container: swift:${{ matrix.swift }}-jammy
+    timeout-minutes: 30
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - swift: '6.0.3'
+            experimental: false
+          - swift: '6.2'
+            experimental: true
+    defaults:
+      run:
+        working-directory: AirlineEmpireCore
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.candidate_sha || github.sha }}
+          fetch-depth: 0
+
+      # The Core job's rule: a commit that cannot touch the simulation does
+      # not build it.
+      - name: What changed?
+        id: changes
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -n "${{ inputs.candidate_sha }}" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "test=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE" "${{ github.sha }}" | grep -Eq '^(AirlineEmpireCore/|\.github/workflows/ci\.yml$)'; then
+            echo "test=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "test=false" >> "$GITHUB_OUTPUT"
+            echo "No changes under AirlineEmpireCore — skipping."
+          fi
+
+      - name: Swift version
+        if: steps.changes.outputs.test == 'true'
+        run: swift --version
+
+      - name: Build tests (debug, warnings are errors)
+        if: steps.changes.outputs.test == 'true'
+        run: swift build --build-tests -Xswiftc -warnings-as-errors
+
+      # 6.0.3's release build is already the Core job's last step.
+      - name: Build (release, warnings are errors)
+        if: steps.changes.outputs.test == 'true' && matrix.swift != '6.0.3'
+        run: swift build -c release -Xswiftc -warnings-as-errors
 
   # ── 2 · Release tooling and the store listing ──────────────────────────────
   release-tooling:
@@ -440,7 +536,7 @@ jobs:
           #                     where a red build is expensive to discover
           #                     late.
           #   full    ~40 min   ...plus every journey class and the
-          #                     performance baselines, on four runners. On
+          #                     performance baselines, on five runners. On
           #                     demand.
           if [ -n "$CANDIDATE_SHA" ] || [ "$EVENT" = "workflow_dispatch" ]; then
             SUITE="${SUITE_INPUT:-full}"
@@ -628,7 +724,7 @@ jobs:
     # simulator is what turns a slow machine into a red build.
     #
     # The matrix comes from the `plan` job above: one smoke shard on a pull
-    # request, four class shards on a dispatched `full` run.
+    # request, five class shards on a dispatched `full` run.
     timeout-minutes: ${{ matrix.job }}
     strategy:
       fail-fast: false
@@ -657,8 +753,12 @@ jobs:
         if: inputs.xcode != '27.1'
         run: sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
 
+      # The Swift version too: the core-warnings job's newer-compiler leg
+      # should match it.
       - name: Xcode version
-        run: xcodebuild -version
+        run: |
+          xcodebuild -version
+          xcrun swift --version
 
       # project.yml is the source of truth; the .xcodeproj is generated and
       # git-ignored. That is decision D-002's shape carried into CI: there is
@@ -870,7 +970,7 @@ jobs:
           path: |
             AirlineEmpireApp/UITestResults.xcresult
             AirlineEmpireApp/UITestResults-baseline.xcresult
-          retention-days: 45
+          retention-days: 3
           if-no-files-found: warn
 
       # Print the screenshots into the log, small, as base64.
@@ -1018,12 +1118,23 @@ jobs:
     if: inputs.ipad || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-validation'))
     runs-on: macos-26
     # Match the native capture lane after the 26.5 simulator's Core Audio
-    # RPC timeout at launch (34518221954). Phone CI retains current Xcode;
-    # current-OS iPad audio acceptance remains a physical-device gate.
+    # RPC timeout at launch (34518221954): the iOS 26.2 *runtime* is picked
+    # below. The toolchain is the one the phone job and ios-testflight.yml
+    # archive with ("Select Xcode 26.6"); change them together. Current-OS
+    # iPad audio acceptance remains a physical-device gate.
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     timeout-minutes: 45
     steps:
+      # Before anything that shells out through xcrun: when the image drops
+      # the pinned Xcode, say so instead of failing on "path not found".
+      - name: Require the pinned Xcode
+        run: |
+          if [ ! -d "$DEVELOPER_DIR" ]; then
+            echo "::error::$DEVELOPER_DIR is not on this runner image. Move the pin here and in ios-testflight.yml together."
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -1083,7 +1194,7 @@ jobs:
         with:
           name: ui-screenshots-ipad
           path: AirlineEmpireApp/UITestResults.xcresult
-          retention-days: 45
+          retention-days: 3
           if-no-files-found: warn
 
       # Identical to the iPhone job's step, for the identical reason: the

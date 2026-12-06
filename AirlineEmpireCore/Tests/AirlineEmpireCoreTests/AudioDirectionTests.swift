@@ -447,7 +447,7 @@ struct AudioDirectionTests {
     /// Closing every route must not re-arm "your first route".
     @Test("A first time latches forward and cannot be won back")
     func milestonesLatchForward() {
-        var director = AudioDirector(milestones: AudioDirector.Milestones(hasRoute: true))
+        let director = AudioDirector(milestones: AudioDirector.Milestones(hasRoute: true))
         #expect(director.milestones.hasRoute)
         // Feed it a state where nothing is true; the latch must hold.
         let empty = AudioDirector.Milestones()
