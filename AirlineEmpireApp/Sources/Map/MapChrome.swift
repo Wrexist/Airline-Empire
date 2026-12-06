@@ -253,7 +253,7 @@ struct MapSelectionPanel: View {
                 }
             case .some(.aircraft(let id)):
                 if let flight = model.flights.first(where: { $0.id == id }) {
-                    MapFlightCard(flight: flight, model: model, snapshot: snapshot,
+                    MapFlightCard(flight: flight, snapshot: snapshot,
                                   isFollowing: followed == flight.id,
                                   toggleFollow: { toggleFollow(flight.id) },
                                   dismiss: dismiss)
@@ -317,6 +317,23 @@ struct MapOverlayHint: View {
     }
 
     /// One sentence, chosen by what the overlay is for.
+    /// The Profit layer's line, for the player's routes.
+    ///
+    /// Counts `.weak` only. `health <= .weak` took in `.grounded` (no
+    /// aircraft — the Network layer's hint already says so, with its cost)
+    /// and `.disrupted` (an event, not the route's economics), and called
+    /// them all "losing money". Nil with no routes, rather than praising an
+    /// empty network for carrying its weight.
+    static func profitabilityText(routes: [MapModel.MapRoute]) -> String? {
+        guard !routes.isEmpty else { return nil }
+        let weak = routes.filter { $0.health == .weak }.count
+        switch weak {
+        case 0: return "Every route is carrying its weight."
+        case 1: return "1 of your routes is losing money or flying half-empty."
+        default: return "\(weak) of your routes are losing money or flying half-empty."
+        }
+    }
+
     private var hint: Hint? {
         let mine = model.routes.filter(\.isPlayer)
         switch overlay {
@@ -358,12 +375,11 @@ struct MapOverlayHint: View {
                         text: "Best unopened market: \(best.origin.raw) → \(best.destination.raw), about \(Format.count(Int64(best.expectedDailyPassengers))) passengers a day.",
                         tint: AETheme.positive)
         case .profitability:
-            let weak = mine.filter { $0.health <= .weak }.count
-            return Hint(icon: weak > 0 ? "arrow.down.right" : "checkmark.circle",
-                        text: weak > 0
-                            ? "\(weak) of your routes are losing money or flying half-empty."
-                            : "Every route is carrying its weight.",
-                        tint: weak > 0 ? AETheme.caution : AETheme.positive)
+            guard let text = Self.profitabilityText(routes: mine) else { return nil }
+            let weak = mine.contains { $0.health == .weak }
+            return Hint(icon: weak ? "arrow.down.right" : "checkmark.circle",
+                        text: text,
+                        tint: weak ? AETheme.caution : AETheme.positive)
         case .competition:
             // Shared *pairs* are the fight; shared airports are presence.
             // The old line counted airports, which reads as competition and

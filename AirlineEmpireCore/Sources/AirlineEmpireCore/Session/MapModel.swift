@@ -292,6 +292,42 @@ public enum SolarGeometry {
         let below = -elevation(at: coordinate, date: date)
         return min(1, max(0, below / fullDarkDegrees))
     }
+
+    /// The latitude, in degrees, where the sun is on the horizon at this
+    /// longitude — the day/night line the map shades from. Night is south of
+    /// it while the sun stands north of the equator (declination ≥ 0) and
+    /// north of it otherwise. The same declination and subsolar longitude as
+    /// `elevation`, so the shade and the city lights agree when they are
+    /// built for the same date.
+    public static func terminatorLatitude(atLongitude longitude: Double,
+                                          date: GameDate) -> Double {
+        let declination = declination(date)
+        let subsolar = subsolarLongitude(date)
+        let latitude = atan(-cos((longitude - subsolar) * .pi / 180)
+                            / tan(declination == 0 ? 1e-6 : declination))
+        return latitude * 180 / .pi
+    }
+
+    /// Which side of `terminatorLatitude` a place is on: true on the night
+    /// side.
+    public static func isNightSide(_ coordinate: Coordinate, date: GameDate) -> Bool {
+        let line = terminatorLatitude(atLongitude: coordinate.longitude, date: date)
+        return declination(date) >= 0 ? coordinate.latitude < line
+                                      : coordinate.latitude > line
+    }
+
+    /// The sun's clock as the map should draw it: one step per simulation
+    /// tick (15 game minutes), with the date in it so a save reopened a year
+    /// later at the same time of day cannot keep a stale night.
+    ///
+    /// The night layer used to step once per game *hour* while the city
+    /// lights followed every tick, so for up to 45 game minutes (11° of
+    /// longitude) a city could light up on the day side of the shade, or sit
+    /// dark inside it. Keyed on this, the shade moves when the lights do.
+    public static func drawKey(_ date: GameDate) -> Int {
+        let day = (date.year * 12 + date.month) * 31 + date.day
+        return (day * 24 + date.hour) * 4 + date.minute / 15
+    }
 }
 
 public enum MapMath {
@@ -345,6 +381,46 @@ public enum MapMath {
         return heading(from: here, to: ahead)
     }
 
+    /// The direction a segment is *drawn* in on this game's 2:1
+    /// equirectangular map, degrees clockwise from up the screen.
+    ///
+    /// Not the same number as `heading(from:to:)`. The map draws a degree of
+    /// longitude as wide as a degree of latitude at every latitude, so the
+    /// east–west part of a course is stretched by 1/cos(latitude): at 60°N a
+    /// 45° course is drawn at about 63°. An aircraft rotated by its true
+    /// course cuts across the very line it is flying along, by 15–20° on the
+    /// North Atlantic. Rotating by this instead keeps the nose on the line.
+    ///
+    /// Map space is twice as wide as it is tall (x spans 360°, y 180°, and a
+    /// renderer draws it at worldHeight = worldWidth / 2), hence the 0.5 on
+    /// Δy. Δx is taken the short way round the seam, so a segment that
+    /// crosses the dateline points across it rather than back over the world.
+    public static func drawnHeading(from a: MapPoint, to b: MapPoint) -> Double {
+        var dx = b.x - a.x
+        dx -= dx.rounded()
+        let dy = b.y - a.y
+        let degrees = atan2(dx, -dy * 0.5) * 180 / .pi
+        return degrees < 0 ? degrees + 360 : degrees
+    }
+
+    /// `drawnHeading` of a great-circle route at `fraction` along it, with the
+    /// same end-of-route rule as `heading(alongRouteFrom:to:at:)`: at the
+    /// end, measure the leg just flown rather than a zero-length one ahead.
+    public static func drawnHeading(alongRouteFrom origin: Coordinate,
+                                    to destination: Coordinate,
+                                    at fraction: Double) -> Double {
+        let here = MapPoint(coordinate: greatCirclePoint(from: origin, to: destination,
+                                                         fraction: fraction))
+        if fraction >= 1 {
+            let behind = MapPoint(coordinate: greatCirclePoint(
+                from: origin, to: destination, fraction: max(0, fraction - 0.02)))
+            return drawnHeading(from: behind, to: here)
+        }
+        let ahead = MapPoint(coordinate: greatCirclePoint(
+            from: origin, to: destination, fraction: min(1, fraction + 0.02)))
+        return drawnHeading(from: here, to: ahead)
+    }
+
     static func centralAngle(_ a: Coordinate, _ b: Coordinate) -> Double {
         let lat1 = a.latitude * .pi / 180, lat2 = b.latitude * .pi / 180
         let dLat = lat2 - lat1
@@ -392,6 +468,81 @@ public enum MapMath {
         if minX < 0 { offsets.append(1) }
         if maxX > 1 { offsets.append(-1) }
         return offsets
+    }
+
+    /// Every world copy an unwrapped line should be drawn in: each copy the
+    /// viewport shows (`visible`), shifted again by the seam copies the line
+    /// itself runs into (`worldOffsets(for:)`). With one world on screen this
+    /// is exactly `worldOffsets(for:)`. Zoomed out far enough to see the
+    /// world twice, or parked on the dateline, it is what keeps a line on
+    /// every copy of the coastline the geography draws.
+    public static func copies(of points: [MapPoint], visible: [Double]) -> [Double] {
+        let seams = worldOffsets(for: points)
+        var result: [Double] = []
+        for world in visible {
+            for seam in seams where !result.contains(world + seam) {
+                result.append(world + seam)
+            }
+        }
+        return result
+    }
+
+    // MARK: The camera's world is a cylinder
+
+    /// x brought back into [0, 1). East of the dateline is the west edge of
+    /// the same world, so a camera that pans past x = 1 is at x = 0 again —
+    /// rather than stopped there, which is what a clamp did.
+    public static func wrapX(_ x: Double) -> Double {
+        guard x.isFinite else { return x }
+        let wrapped = x - x.rounded(.down)
+        // `x - floor(x)` can round up to exactly 1 for a tiny negative x.
+        return wrapped >= 1 ? 0 : wrapped
+    }
+
+    /// The copy of `x` (shifted by whole worlds) nearest `reference`: where a
+    /// point is drawn relative to a camera that may sit on either side of
+    /// the seam.
+    public static func nearestCopy(of x: Double, to reference: Double) -> Double {
+        guard x.isFinite, reference.isFinite else { return x }
+        return x - (x - reference).rounded()
+    }
+
+    /// The longitude extent a camera should frame for points in [0, 1].
+    ///
+    /// Normally the plain min…max. But a network that sits around the
+    /// Pacific — Tokyo, Honolulu, Los Angeles — is a small cluster across the
+    /// dateline, and its plain extent is nearly the whole world, so a fit
+    /// framed it at about minimum zoom. The shortest window round the
+    /// cylinder starts just after the widest empty gap between neighbouring
+    /// points; if that window is at most half a world and shorter than the
+    /// plain one, it is returned instead, with `max` past 1 (the points west
+    /// of the dateline counted one world east).
+    ///
+    /// The half-world cap keeps every network that is genuinely spread out
+    /// framed exactly as before: past half a world, the frame is near world
+    /// zoom either way, and the familiar Atlantic-centred view is the better
+    /// one to land on.
+    public static func framingSpan(ofX xs: [Double]) -> (min: Double, max: Double)? {
+        let finite = xs.filter(\.isFinite)
+        guard let plainMin = finite.min(), let plainMax = finite.max() else { return nil }
+        let sorted = finite.map(wrapX).sorted()
+        guard sorted.count > 1 else { return (plainMin, plainMax) }
+        // The gap that wraps from the last point round to the first.
+        var widestGap = sorted[0] + 1 - sorted[sorted.count - 1]
+        var start = sorted[0]
+        for index in 1..<sorted.count {
+            let gap = sorted[index] - sorted[index - 1]
+            if gap > widestGap {
+                widestGap = gap
+                start = sorted[index]
+            }
+        }
+        let wrappedSpan = 1 - widestGap
+        let plainSpan = plainMax - plainMin
+        guard wrappedSpan <= 0.5, wrappedSpan < plainSpan - 1e-9 else {
+            return (plainMin, plainMax)
+        }
+        return (start, start + wrappedSpan)
     }
 
     /// Arc polyline with enough segments to look smooth at any zoom.

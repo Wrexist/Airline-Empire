@@ -59,7 +59,7 @@ struct MapFrame {
         /// inverse-transformed instead of five thousand waypoints being
         /// re-projected per frame; the honesty guarantee — hit what was
         /// drawn — is unchanged.
-        var routes: [(MapModel.MapRoute, [CGPoint])] = []
+        var routes: [MapRenderCache.CachedRouteHit] = []
         var routeTransform: CGAffineTransform = .identity
         /// The selected route is drawn per frame (halo underneath), so its
         /// hit polyline is in *current* screen space, separately.
@@ -184,16 +184,8 @@ struct MapFrame {
     private func drawEventRegions(_ context: inout GraphicsContext) {
         guard overlay == .disruption || overlay == .network else { return }
         for event in model.events where !event.isGlobal {
-            let positions = event.affectedAirports
-                .compactMap { airportsByCode[$0]?.position }
-            guard !positions.isEmpty else { continue }
-            // On every copy of the world the airports themselves draw on.
-            var points: [CGPoint] = []
-            for offset in worldOffsets {
-                for position in positions {
-                    points.append(projector.project(position, offset: offset))
-                }
-            }
+            guard event.affectedAirports.contains(where: { airportsByCode[$0] != nil })
+            else { continue }
             let tint = eventTint(event)
             // Severity is a real number in 0…1 within a kind, and the field
             // was ignoring it: a mild storm and a severe one drew the same
@@ -212,26 +204,43 @@ struct MapFrame {
             let drift = CGSize(
                 width: CGFloat(sin(elapsed * 0.22 + seed)) * 5 * severity,
                 height: CGFloat(cos(elapsed * 0.17 + seed * 1.7)) * 3.5 * severity)
-            for point in points where projector.isVisible(point, margin: 60) {
-                let centre = CGPoint(x: point.x + drift.width,
-                                     y: point.y + drift.height)
-                let rect = CGRect(x: centre.x - radius, y: centre.y - radius,
-                                  width: radius * 2, height: radius * 2)
-                context.fill(Path(ellipseIn: rect), with: .radialGradient(
-                    Gradient(colors: [
-                        tint.opacity(Double(severity)
-                                     * (event.hasStarted ? 0.34 : 0.18)),
-                        tint.opacity(0)]),
-                    center: centre, startRadius: 0, endRadius: radius))
-                // A ring on the airport itself once it is actually happening.
-                // The field says "weather here"; this says "this airport is
-                // in it" — which is the airport whose flights the tracker
-                // will now name a storm over (AE-046).
-                if event.hasStarted {
-                    strokeCircle(&context, at: point, radius: 7 + severity * 3,
-                                 color: tint.opacity(0.5), width: 1)
+            // On every copy of the world the airports themselves draw on —
+            // projected in the loop rather than gathered into an array per
+            // event per frame first.
+            for offset in worldOffsets {
+                for code in event.affectedAirports {
+                    guard let position = airportsByCode[code]?.position else { continue }
+                    let point = projector.project(position, offset: offset)
+                    guard projector.isVisible(point, margin: 60) else { continue }
+                    drawEventField(&context, event: event, at: point, tint: tint,
+                                   severity: severity, radius: radius, drift: drift)
                 }
             }
+        }
+    }
+
+    /// One event's field and ring at one projected airport.
+    private func drawEventField(_ context: inout GraphicsContext,
+                                event: MapModel.MapEvent, at point: CGPoint,
+                                tint: Color, severity: CGFloat, radius: CGFloat,
+                                drift: CGSize) {
+        let centre = CGPoint(x: point.x + drift.width,
+                             y: point.y + drift.height)
+        let rect = CGRect(x: centre.x - radius, y: centre.y - radius,
+                          width: radius * 2, height: radius * 2)
+        context.fill(Path(ellipseIn: rect), with: .radialGradient(
+            Gradient(colors: [
+                tint.opacity(Double(severity)
+                             * (event.hasStarted ? 0.34 : 0.18)),
+                tint.opacity(0)]),
+            center: centre, startRadius: 0, endRadius: radius))
+        // A ring on the airport itself once it is actually happening.
+        // The field says "weather here"; this says "this airport is
+        // in it" — which is the airport whose flights the tracker
+        // will now name a storm over (AE-046).
+        if event.hasStarted {
+            strokeCircle(&context, at: point, radius: 7 + severity * 3,
+                         color: tint.opacity(0.5), width: 1)
         }
     }
 
@@ -257,24 +266,30 @@ struct MapFrame {
         for opportunity in model.opportunities {
             let unwrapped = MapGeodesy.unwrap([opportunity.from, opportunity.to])
             guard let a = unwrapped.first, let b = unwrapped.last else { continue }
-            let from = projector.project(a)
-            let to = projector.project(b)
-            guard projector.isVisible(from, margin: 120)
-                    || projector.isVisible(to, margin: 120) else { continue }
-            var path = Path()
-            path.move(to: from)
-            path.addLine(to: to)
-            // Dashed and dim: a proposal, never mistaken for a route that
-            // exists.
-            context.stroke(path,
-                           with: .color(AETheme.positive.opacity(
-                            opportunity.servableNow ? 0.42 : 0.18)),
-                           style: StrokeStyle(lineWidth: 1.1, dash: [4, 5]))
-            let radius: CGFloat = 5
-            context.stroke(
-                Path(ellipseIn: CGRect(x: to.x - radius, y: to.y - radius,
-                                       width: radius * 2, height: radius * 2)),
-                with: .color(AETheme.positive.opacity(0.55)), lineWidth: 1)
+            // Every world copy on screen, as routes and airports draw. Only
+            // copy 0 used to carry the arcs, so zoomed out — or parked on the
+            // dateline — the second coastline had its airports and none of a
+            // first-session player's proposals.
+            for offset in MapGeodesy.copies(of: unwrapped, visible: worldOffsets) {
+                let from = projector.project(a, offset: offset)
+                let to = projector.project(b, offset: offset)
+                guard projector.isVisible(from, margin: 120)
+                        || projector.isVisible(to, margin: 120) else { continue }
+                var path = Path()
+                path.move(to: from)
+                path.addLine(to: to)
+                // Dashed and dim: a proposal, never mistaken for a route that
+                // exists.
+                context.stroke(path,
+                               with: .color(AETheme.positive.opacity(
+                                opportunity.servableNow ? 0.42 : 0.18)),
+                               style: StrokeStyle(lineWidth: 1.1, dash: [4, 5]))
+                let radius: CGFloat = 5
+                context.stroke(
+                    Path(ellipseIn: CGRect(x: to.x - radius, y: to.y - radius,
+                                           width: radius * 2, height: radius * 2)),
+                    with: .color(AETheme.positive.opacity(0.55)), lineWidth: 1)
+            }
         }
     }
 
@@ -292,7 +307,9 @@ struct MapFrame {
             selectedRoute: selectedRoute, playerColor: playerColor,
             style: { self.routeStyle($0, isPlayer: $1, isSelected: false) },
             shows: { self.showsRoute($0) })
-        geometry.routes = replay.hits.map { ($0.route, $0.points) }
+        // Stored as the cache's own array — no per-frame copy into tuples;
+        // the tap converts, at tap rate (`MapHitGeometry.hit`).
+        geometry.routes = replay.hits
         geometry.routeTransform = replay.transform
         // The selected route alone is drawn per frame — its halo has to sit
         // under its own stroke, and one route is a per-frame cost nothing
@@ -504,8 +521,7 @@ struct MapFrame {
                     Path(ellipseIn: CGRect(x: point.x - r, y: point.y - r,
                                            width: r * 2, height: r * 2)),
                     with: .radialGradient(
-                        Gradient(colors: [trafficTint(airport).opacity(strength),
-                                          trafficTint(airport).opacity(0)]),
+                        cache.heatGradient(trafficTint(airport), strength: strength),
                         center: point, startRadius: 0, endRadius: r))
             }
 
@@ -532,7 +548,7 @@ struct MapFrame {
                     Path(ellipseIn: CGRect(x: point.x - r, y: point.y - r,
                                            width: r * 2, height: r * 2)),
                     with: .radialGradient(
-                        Gradient(colors: [field.opacity(0.36), field.opacity(0)]),
+                        cache.heatGradient(field, strength: 0.36),
                         center: point, startRadius: 0, endRadius: r))
             }
 
@@ -619,19 +635,18 @@ struct MapFrame {
     /// `SolarGeometry` decides how lit it is, and the whole layer is invisible at noon —
     /// which is the honest behaviour and also the cheap one.
     ///
-    /// Drawn per frame rather than cached with the geography: the cache is
-    /// keyed to the game hour and this changes continuously within one, and
-    /// at ~90 projections it costs what a single route polyline costs.
+    /// Drawn per frame rather than cached with the geography (they move
+    /// with the camera like any marker), but *which* cities are lit, and how
+    /// much, is the cache's: it changes once per tick, on the same clock the
+    /// night polygon steps on (`MapRenderCache.cityLights`).
     private func drawCityLights(_ context: inout GraphicsContext) {
-        let date = snapshot.currentDate
         // Below regional zoom a light is smaller than a pixel of meaning;
         // above it they are what makes the night side read as inhabited.
         let scale: CGFloat = policy.level == .world ? 0.75
             : policy.level == .regional ? 1.0 : 1.35
-        for airport in model.airports {
-            let darkness = SolarGeometry.darkness(at: airport.position.coordinate,
-                                                  date: date)
-            guard darkness > 0.08 else { continue }
+        let lit = cache.cityLights(for: model, revision: revision,
+                                   date: snapshot.currentDate)
+        for (airport, darkness) in lit {
             // A quiet town and a capital are not the same light.
             let radius = (1.4 + CGFloat(airport.prominence) * 5.2) * scale
             let strength = darkness * (0.28 + airport.prominence * 0.5)
@@ -1045,8 +1060,6 @@ struct MapFrame {
             fillCircle(&context, at: centre, radius: pip, color: playerColor)
         }
     }
-
-    /// The viewport as a rectangle in normalised map space.
 
     private func fillCircle(_ context: inout GraphicsContext, at point: CGPoint,
                             radius: CGFloat, color: Color) {

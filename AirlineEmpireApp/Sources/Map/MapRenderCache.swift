@@ -17,17 +17,18 @@ import AirlineEmpireCore
 /// screen space at the camera they were built with —
 /// - *geography*: graticule, equator, land (fill + coast), lakes, borders,
 ///   and the day/night terminator, keyed by LOD tier, world-offset set and
-///   canvas size. The terminator alone also follows the game hour, and is
-///   rebuilt alone when the hour turns — at the reference camera the rest
-///   was built at, so the one replay transform still serves all of it;
+///   canvas size. The terminator alone also follows the sun's clock (one
+///   step per simulation tick, `SolarGeometry.drawKey`), and is rebuilt
+///   alone when it steps — at the reference camera the rest was built at, so
+///   the one replay transform still serves all of it;
 /// - *routes*: one stroke list per route (glow underlay + main stroke, in
 ///   z-order, rivals before players), plus each route's hit polylines, keyed
 ///   by the same camera terms plus overlay, simulation revision and
 ///   selection.
 ///
 /// **Invalidation, exhaustively** (each cause counted, for the probe):
-/// LOD tier change, world-offset set change, canvas size change, game-hour
-/// change (the night layer only), simulation revision (routes only —
+/// LOD tier change, world-offset set change, canvas size change, a tick of
+/// the sun's clock (the night layer only), simulation revision (routes only —
 /// health and frequency restyle per tick, and a route opened, assigned or
 /// closed while paused has to appear without a tick), overlay or
 /// selected-route change (routes only), zoom drifting past ±25% of the
@@ -130,8 +131,8 @@ final class MapRenderCache {
     /// No clock in the key. The game hour used to be part of it, so the
     /// terminator's hourly step threw away every coastline with it — about
     /// once a real second at 16×, each a 29,000-point rebuild the player
-    /// felt as a hitch. The night layer now keeps its own hour
-    /// (`nightHour`).
+    /// felt as a hitch. The night layer now keeps its own clock
+    /// (`nightKey`).
     private struct GeographyKey: Equatable {
         let level: MapZoomLevel
         let offsets: [Double]
@@ -154,8 +155,9 @@ final class MapRenderCache {
     private var geographyKey: GeographyKey?
     private var geographyZoom: CGFloat = 1
     private var geographyCenter = CGPoint.zero
-    /// The game hour the night layer was last built for.
-    private var nightHour: Int?
+    /// The sun's clock (`SolarGeometry.drawKey`) the night layer was last
+    /// built for.
+    private var nightKey: Int?
 
     /// Ensures the geography cache is valid for this camera, then draws it —
     /// grid, equator, land, lakes, borders, night, in the exact order the
@@ -166,11 +168,12 @@ final class MapRenderCache {
         let key = GeographyKey(level: policy.level,
                                offsets: projector.visibleWorldOffsets,
                                size: projector.size)
-        // The terminator's clock, one step per game hour. The year is in it
-        // so a save reopened a year later to the hour cannot keep a stale
-        // night.
-        let hour = ((date.year * 12 + date.month) * 31 + date.day) * 24
-            + date.hour
+        // The terminator's clock, one step per simulation tick — the clock
+        // the city lights read (`MapFrame.drawCityLights`). It stepped once
+        // per game hour, so for up to 45 game minutes (11° of longitude) a
+        // city lit up on the day side of the shade or sat dark inside it.
+        // Two 97-point polygons per tick is nothing next to a frame.
+        let sun = SolarGeometry.drawKey(date)
         if geography == nil {
             countRebuild("first")
             buildGeography(projector: projector, policy: policy, date: date, key: key)
@@ -182,7 +185,7 @@ final class MapRenderCache {
                                             projector: projector) {
             countRebuild(drift)
             buildGeography(projector: projector, policy: policy, date: date, key: key)
-        } else if nightHour != hour {
+        } else if nightKey != sun {
             // Only the terminator moved. Built at the camera the rest of the
             // geography was built at, so the one replay transform below still
             // places it: two 97-point polygons instead of the whole world.
@@ -194,7 +197,7 @@ final class MapRenderCache {
         } else {
             replays += 1
         }
-        nightHour = hour
+        nightKey = sun
         guard let geography else { return }
 
         let replay = replayTransform(builtZoom: geographyZoom,
@@ -280,33 +283,42 @@ final class MapRenderCache {
         geographyCenter = projector.center
     }
 
-    /// The day/night terminator, moved here verbatim from `MapFrame` so it is
-    /// built on the cache's schedule (with every geography rebuild, and on
-    /// its own when the game hour turns) instead of 30 times a second.
+    /// The day/night terminator, moved here from `MapFrame` so it is built
+    /// on the cache's schedule (with every geography rebuild, and on its own
+    /// when the sun's clock ticks) instead of 30 times a second.
     /// Astronomy unchanged (docs/MAP_RUNTIME_BASELINE.md §4 · P3).
+    ///
+    /// Spans the world copies the projector shows plus one either side, as
+    /// one continuous polygon. It was a fixed three worlds (x −1…2), and an
+    /// over-pinch below minimum zoom shows up to ±2 copies: the geography
+    /// drew there and the night did not, so a hard vertical edge of shade
+    /// stood on the map for the rest of the gesture. With the usual single
+    /// copy on screen this is the same three worlds and 96 steps as before.
     private static func nightPolygons(projector: MapProjector,
                                       date: GameDate) -> [(Path, Double)] {
         // One source for where the sun is (`SolarGeometry`, in Core with
         // the rest of the map's testable geometry), shared with the city
         // lights that have to appear on this polygon's own dark side.
         let declination = SolarGeometry.declination(date)
-        let subsolarLon = SolarGeometry.subsolarLongitude(date)
+        let offsets = projector.visibleWorldOffsets
+        let westWorld = (offsets.first ?? 0) - 1
+        let worlds = Int((offsets.last ?? 0) + 1 - westWorld) + 1
+        let steps = worlds * 32
+        let westLongitude = -180 + westWorld * 360
+        let spanDegrees = Double(worlds) * 360
 
         var result: [(Path, Double)] = []
         for (inset, alpha) in [(0.0, 0.14), (6.0, 0.10)] {
             var night = Path()
             var first = true
             let poleY: CGFloat = declination >= 0 ? 1 : 0
-            for step in 0...96 {
-                let lon = -540.0 + Double(step) * (1080.0 / 96.0)
-                var lat = atan(-cos((lon - subsolarLon) * .pi / 180)
-                               / tan(declination == 0 ? 1e-6 : declination))
-                lat -= inset * .pi / 180 * (declination >= 0 ? 1 : -1)
-                let mapPoint = MapPoint(coordinate: Coordinate(
-                    latitude: max(-89, min(89, lat * 180 / .pi)),
-                    longitude: lon.truncatingRemainder(dividingBy: 360)))
+            for step in 0...steps {
+                let lon = westLongitude + Double(step) * (spanDegrees / Double(steps))
+                var lat = SolarGeometry.terminatorLatitude(atLongitude: lon, date: date)
+                lat -= inset * (declination >= 0 ? 1 : -1)
+                let y = (90 - max(-89, min(89, lat))) / 180
                 let x = (lon + 180) / 360
-                let p = projector.project(MapPoint(x: x, y: mapPoint.y))
+                let p = projector.project(MapPoint(x: x, y: y))
                 if first { night.move(to: p); first = false }
                 else { night.addLine(to: p) }
             }
@@ -675,6 +687,57 @@ final class MapRenderCache {
             indexedRevision = revision
         }
         return indexedAirports
+    }
+
+    // MARK: - City lights
+
+    private var litAirports: [(MapModel.MapAirport, Double)] = []
+    private var litRevision: UInt64?
+    private var litSunKey: Int?
+
+    /// The airports dark enough to show their lights, with how dark, for
+    /// this model and this tick of the sun's clock.
+    ///
+    /// `SolarGeometry.darkness` was evaluated for every airport on every
+    /// frame — about ninety rounds of trigonometry thirty times a second —
+    /// although its inputs only change when the snapshot does. Keyed on the
+    /// revision (the model's airports) and `SolarGeometry.drawKey` (the
+    /// date), the same clock the night polygon now steps on.
+    func cityLights(for model: MapModel, revision: UInt64,
+                    date: GameDate) -> [(MapModel.MapAirport, Double)] {
+        let sun = SolarGeometry.drawKey(date)
+        if litRevision != revision || litSunKey != sun {
+            litAirports = model.airports.compactMap { airport -> (MapModel.MapAirport, Double)? in
+                let darkness = SolarGeometry.darkness(at: airport.position.coordinate,
+                                                      date: date)
+                return darkness > 0.08 ? (airport, darkness) : nil
+            }
+            litRevision = revision
+            litSunKey = sun
+        }
+        return litAirports
+    }
+
+    // MARK: - Heat gradients
+
+    /// Radial heat fields behind airports, keyed by colour and strength:
+    /// two `Gradient` values were built per visible airport per frame, for
+    /// a handful of distinct colours. The values are quantised to 1/100 so
+    /// the cache stays a few dozen entries however the pressures vary.
+    private var heatGradients: [HeatKey: Gradient] = [:]
+
+    private struct HeatKey: Hashable {
+        let color: Color
+        let strength: Int
+    }
+
+    func heatGradient(_ color: Color, strength: Double) -> Gradient {
+        let key = HeatKey(color: color, strength: Int((strength * 100).rounded()))
+        if let cached = heatGradients[key] { return cached }
+        let quantised = Double(key.strength) / 100
+        let gradient = Gradient(colors: [color.opacity(quantised), color.opacity(0)])
+        heatGradients[key] = gradient
+        return gradient
     }
 
     // MARK: - Flight trail arcs
