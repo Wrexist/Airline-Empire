@@ -28,8 +28,14 @@ public actor GameSession {
     private var autosaveSlot = "auto"
     private var autosaveEveryGameDays: Int64 = 7
     private var lastAutosaveDay: Int64 = 0
-    /// Most recent autosave failure, if any (surfaced by the UI).
+    /// Most recent autosave failure, if any, as the player-facing message.
     public private(set) var lastSaveError: String?
+    /// Whether saves are landing, after every attempt. Published through
+    /// `saveHealthUpdates()`: a failing autosave used to set only
+    /// `lastSaveError`, which nothing read, so a player could play on for
+    /// hours on a game that had stopped saving (CORE-01).
+    public private(set) var saveHealth: SaveHealth = .healthy
+    private var saveHealthContinuations: [Int: AsyncStream<SaveHealth>.Continuation] = [:]
 
     private var snapshotContinuations: [Int: AsyncStream<GameState>.Continuation] = [:]
     /// Event subscriptions; `playerFeedOnly` subscribers receive only events
@@ -102,6 +108,21 @@ public actor GameSession {
         }
     }
 
+    /// Save health after every save attempt, starting with the current
+    /// value. Newest-only: a consumer wants where things stand, not the
+    /// history of how they got there.
+    public func saveHealthUpdates() -> AsyncStream<SaveHealth> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            nextSubscriptionID += 1
+            let id = nextSubscriptionID
+            saveHealthContinuations[id] = continuation
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeSaveHealthContinuation(id) }
+            }
+            continuation.yield(saveHealth)
+        }
+    }
+
     /// Founds the standard competitor cast around the player's world
     /// (new-game bootstrap; no-op without a player airline).
     public func populateStandardWorld(competitors: Int,
@@ -144,10 +165,25 @@ public actor GameSession {
         self.lastAutosaveDay = engine.state.clock.now.dayIndex
     }
 
+    /// Stops all saving from this session. For a slot the app is about to
+    /// delete: an autosave already running finishes first (the actor runs
+    /// one call at a time), and none starts after.
+    public func detachSaveManager() {
+        saveManager = nil
+    }
+
     /// Saves the current snapshot to a slot (also used on backgrounding).
     public func saveNow(slot: String) throws {
         guard let saveManager else { throw SaveError.corruptPayload("No save manager attached") }
-        try saveManager.save(engine.state, slot: slot)
+        do {
+            try saveManager.save(engine.state, slot: slot)
+            recordSave(nil, attempt: .explicit)
+        } catch {
+            // Recorded as well as thrown: the caller reports this one, but a
+            // run of failures is one story whichever save hit it.
+            recordSave(error, attempt: .explicit)
+            throw error
+        }
     }
 
     private func autosaveIfDue() {
@@ -157,11 +193,25 @@ public actor GameSession {
         do {
             try saveManager.save(engine.state, slot: autosaveSlot)
             lastAutosaveDay = day
-            lastSaveError = nil
+            recordSave(nil, attempt: .autosave)
         } catch {
-            // Never crash gameplay over IO; surface and retry next window.
+            // Never crash gameplay over IO; publish and retry next window.
+            // The refusal itself stays: it is what protects the generations
+            // already on disk.
             lastAutosaveDay = day
-            lastSaveError = "\(error)"
+            recordSave(error, attempt: .autosave)
+        }
+    }
+
+    private func recordSave(_ error: (any Error)?, attempt: SaveHealth.Attempt) {
+        let health = saveHealth.recording(error, attempt: attempt)
+        if attempt == .autosave { lastSaveError = health.lastFailure?.message }
+        // A success after a success changes nothing worth publishing; every
+        // failure is, since the count moved.
+        guard health != saveHealth else { return }
+        saveHealth = health
+        for continuation in saveHealthContinuations.values {
+            continuation.yield(health)
         }
     }
 
@@ -373,6 +423,10 @@ public actor GameSession {
 
     private func removeRejectionContinuation(_ id: Int) {
         rejectionContinuations[id] = nil
+    }
+
+    private func removeSaveHealthContinuation(_ id: Int) {
+        saveHealthContinuations[id] = nil
     }
 }
 

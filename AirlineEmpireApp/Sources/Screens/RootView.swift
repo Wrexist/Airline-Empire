@@ -339,6 +339,7 @@ struct GameShell: View {
                 EraCeilingBar()
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { SaveHealthBanner() }
         .aeAnimation(AEMotion.content, value: controller.isBeyondEraCeiling)
         // A save the player asked for must say whether it worked (UI-012).
         .alert("Save", isPresented: saveOutcomePresented,

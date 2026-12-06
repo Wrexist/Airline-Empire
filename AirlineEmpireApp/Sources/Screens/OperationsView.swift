@@ -1023,7 +1023,7 @@ struct SettingsView: View {
                 }
                 .disabled(controller.isSavingAndQuitting)
                 if case .failed(let reason) = controller.lastSaveOutcome {
-                    Text(reason + " Your game is still open. Free some device storage and try Save now again.")
+                    Text(reason + " Your game is still open.")
                         .font(.caption)
                         .foregroundStyle(AETheme.negative)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1046,7 +1046,7 @@ struct SettingsView: View {
                         .foregroundStyle(AETheme.caution)
                 }
                 if let failure = controller.quietSaveFailure {
-                    Text("The last automatic save did not complete: \(failure). Use Save now.")
+                    Text(failure)
                         .font(.caption)
                         .foregroundStyle(AETheme.negative)
                         .fixedSize(horizontal: false, vertical: true)
