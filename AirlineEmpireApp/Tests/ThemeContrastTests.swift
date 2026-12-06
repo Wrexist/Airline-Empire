@@ -96,14 +96,15 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
-    /// DS-02: the sunrise and seven-mornings glyphs are `ember`, and they are
-    /// the only control that advances the day.
+    /// DS-02: the sunrise and seven-mornings glyphs are drawn in `emberInk`
+    /// (the darker light-mode ember made for them), and they are the only
+    /// control that advances the day.
     func testSunriseIconMeetsNonTextContrast() {
         for (style, styleName) in styles {
             for (surface, surfaceName) in surfaces where surfaceName != "sky" {
-                let value = ratio(rgb(AETheme.ember, style), rgb(surface, style))
+                let value = ratio(rgb(AETheme.emberInk, style), rgb(surface, style))
                 XCTAssertGreaterThanOrEqual(value, 3, """
-                    ember on \(surfaceName) (\(styleName)) is \
+                    emberInk on \(surfaceName) (\(styleName)) is \
                     \(String(format: "%.2f", value)):1; a meaningful icon needs 3:1.
                     """)
             }
