@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AirlineEmpireCore
 
 // The light glass dashboard over the 3D hub (docs/HUB_VIEW_3D.md §1,
@@ -111,20 +112,57 @@ enum HubChromeMode: Equatable {
 }
 
 /// The springs every panel moves on: quick to answer, settled without a
-/// wobble.
+/// wobble. Nil with Reduce Motion on, so every `withAnimation(HubMotion…)`
+/// and `.animation(HubMotion…, value:)` in the hub makes its change at once
+/// — SwiftUI does not consult the setting by itself (`AEMotion`,
+/// DesignSystem/Theme.swift). One switch here rather than at each of some
+/// sixty call sites, several of them in the model, which has no environment.
 enum HubMotion {
-    static let panel = Animation.spring(response: 0.42, dampingFraction: 0.86)
-    static let snap = Animation.spring(response: 0.32, dampingFraction: 0.82)
-    static let data = Animation.smooth(duration: 0.6)
+    @MainActor static var panel: Animation? {
+        reduced ? nil : .spring(response: 0.42, dampingFraction: 0.86)
+    }
+
+    @MainActor static var snap: Animation? {
+        reduced ? nil : .spring(response: 0.32, dampingFraction: 0.82)
+    }
+
+    @MainActor static var data: Animation? {
+        reduced ? nil : .smooth(duration: 0.6)
+    }
+
+    /// A hub switch's cross-fade.
+    @MainActor static var screen: Animation? {
+        reduced ? nil : .smooth(duration: 0.45)
+    }
+
+    /// The clock's digits rolling over.
+    @MainActor static var clock: Animation? {
+        reduced ? nil : .smooth
+    }
+
+    @MainActor static var reduced: Bool { UIAccessibility.isReduceMotionEnabled }
 }
 
-/// A press that sinks a little, for every chrome button.
+/// A press that sinks a little, for every chrome button; with Reduce Motion
+/// on it only dims (as `AEPressStyle`).
 struct HubPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.94 : 1)
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .animation(.spring(response: 0.22, dampingFraction: 0.7), value: configuration.isPressed)
+        Surface(configuration: configuration)
+    }
+
+    /// A view, so the environment is read as it is now, not when the style
+    /// was made.
+    private struct Surface: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            configuration.label
+                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
+                .opacity(configuration.isPressed ? 0.85 : 1)
+                .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.7),
+                           value: configuration.isPressed)
+        }
     }
 }
 
@@ -275,7 +313,7 @@ struct HubTopBar: View {
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .foregroundStyle(HubChromeStyle.ink)
                 .contentTransition(.numericText())
-                .animation(.smooth, value: model.snapshot?.localTime)
+                .animation(HubMotion.clock, value: model.snapshot?.localTime)
         }
         .padding(.horizontal, 10)
         .frame(height: 30)

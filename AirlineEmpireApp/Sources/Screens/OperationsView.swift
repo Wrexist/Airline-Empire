@@ -910,7 +910,6 @@ struct EconomyDetailView: View {
 /// confirmations toggle (UIUX_FORENSIC_AUDIT UI-023).
 struct SettingsView: View {
     @Environment(GameController.self) private var controller
-    @Environment(\.dismiss) private var dismiss
     @State private var exportDocument: CampaignDocument?
     @State private var showingExport = false
     @State private var exportInProgress = false
@@ -935,7 +934,9 @@ struct SettingsView: View {
                     .foregroundStyle(AETheme.mutedText)
                 Toggle("Keep flying while away", isOn: $preferences.catchUpWhileAway)
                     .accessibilityIdentifier("ae-settings-catch-up")
-                Text("When you come back, the world catches up a little: a night away is about one game day, never more than a week. It stops early rather than let money trouble or a deadline happen without you.")
+                // The cap read from tuning, as the away report does, rather
+                // than "a week" typed here (MGMT-18).
+                Text("When you come back, the world catches up a little: a night away is about one game day, never more than \(Format.days(catchUpCapDays)). It stops early rather than let money trouble or a deadline happen without you.")
                     .font(.caption)
                     .foregroundStyle(AETheme.mutedText)
                 Toggle("Confirm destructive actions", isOn: $preferences.confirmDestructive)
@@ -974,7 +975,7 @@ struct SettingsView: View {
                                 .accessibilityValue(Format.percent(preferences.musicVolume))
                         }
                     }
-                    Text("Four slow beds that follow the airline's situation — planning, operating, and trouble. There is no melody and nothing repeats on a short cycle.")
+                    Text("Slow beds for the menu, planning, operating and trouble, following the airline's situation. There is no melody and nothing repeats on a short cycle.")
                         .font(.caption)
                         .foregroundStyle(AETheme.mutedText)
                     Toggle("World ambience", isOn: $preferences.ambience)
@@ -991,7 +992,8 @@ struct SettingsView: View {
                         .foregroundStyle(AETheme.mutedText)
                 }
                 if !controller.feedback.missingAssets.isEmpty {
-                    Text("\(controller.feedback.missingAssets.count) sounds are missing from this build and will play silently.")
+                    let missing = controller.feedback.missingAssets.count
+                    Text("\(Format.counted(missing, "sound is", "sounds are")) missing from this build and will play silently.")
                         .font(.caption)
                         .foregroundStyle(AETheme.caution)
                 }
@@ -1003,14 +1005,12 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(AETheme.mutedText)
             }
-            .onChange(of: preferences.muteAll) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.masterVolume) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.sound) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.soundVolume) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.music) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.musicVolume) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.ambience) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.ambienceVolume) { _, _ in controller.audioSettingsChanged() }
+            // No audio `onChange` handlers here any more. They hung off this
+            // section, whose rows a List builds only when on screen, so a
+            // change made in Sound with Feel scrolled away never reached the
+            // audio engine — and fired twice when it was visible (MGMT-06).
+            // The preferences façade now applies every audio change itself
+            // (`GameController.mutateAudio`), wherever it is made from.
 
             Section("Your airline") {
                 NavigationLink("Passenger experience and reputation") { PassengerExperienceView() }
@@ -1079,11 +1079,16 @@ struct SettingsView: View {
             get: { exportFailure != nil }, set: { if !$0 { exportFailure = nil } })) {
             Button("OK", role: .cancel) { exportFailure = nil }
         } message: { Text(exportFailure ?? "") }
+        // No Done button: Settings is only ever pushed (from the briefing),
+        // and a Done beside the system Back button did the same thing twice
+        // (MGMT-28).
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
-            }
-        }
+    }
+
+    /// The longest catch-up, from the loaded tuning; the shipped default
+    /// before a catalog is loaded.
+    private var catchUpCapDays: Int {
+        controller.catalog?.tuning.offline.capGameDays
+            ?? OfflineCatchUpTuning.standard.capGameDays
     }
 }

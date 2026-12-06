@@ -317,6 +317,9 @@ final class HubDynamics {
     /// Each pulse ring's brightness step (`HubMaterials.pulseStep`), -1 before
     /// its additive material is first set.
     private var ringSteps: [Int] = []
+    /// The same for the plain-opacity fallback, until the additive program
+    /// exists: the opacity is set when its step changes, not every frame.
+    private var ringFallbackSteps: [Int] = []
     /// The focused jet's engine on the camera side, in the jet's own frame.
     private var pulseEngine: SIMD3<Float> = .zero
     private var routeLine = Entity()
@@ -337,7 +340,9 @@ final class HubDynamics {
         var opacity: Float = -1
     }
     private var routePulses: [RoutePulse] = []
-    private var routeSignature = ""
+    /// What the fan was last built from, hashed: compared on every
+    /// snapshot, so not a string joined over every route each tick.
+    private var routeSignature: Int?
     /// The player's facility buildings and their construction.
     let yard: HubFacilityYard
     private var time: Float = 0
@@ -352,6 +357,19 @@ final class HubDynamics {
     /// How finely the crowds animate: 1 every frame, more when the camera
     /// is so far out that people are a few pixels tall.
     var crowdDetail = 1
+    /// Set by the scene when frames run long (`adaptQuality`): the crowds
+    /// cost what a reduced-tier device's do — only the focused stand's
+    /// people walk, less often, and the hall is rebuilt smaller. The other
+    /// stands are dressed again on the next snapshot, their people standing.
+    var lowCPU = false {
+        didSet {
+            guard lowCPU != oldValue else { return }
+            for e in standDressing.values { e.name = "" }
+        }
+    }
+    /// The reduced tier's crowds: on a 3 or 4 GB device, or after a quality
+    /// drop.
+    private var reducedCrowds: Bool { HubDevice.isReduced || lowCPU }
     /// Departures floating up off their jets: what they carried and earned.
     private var popups: [(id: Int, position: SIMD3<Float>, title: String, detail: String?, born: Float)] = []
     private var popupSerial = 0
@@ -366,9 +384,19 @@ final class HubDynamics {
     var hasMovingAnchors: Bool { !popups.isEmpty }
 
     var anchors: [HubAnchor] {
-        guard !popups.isEmpty else { return snapshotAnchors }
+        popups.isEmpty ? snapshotAnchors : snapshotAnchors + popupAnchors
+    }
+
+    /// The labels that change only with a snapshot, a focus or a site
+    /// (`anchorsRevision`): the scene sorts them for placing once per
+    /// revision, not every frame a pop-up is rising.
+    var labelAnchors: [HubAnchor] { snapshotAnchors }
+
+    /// The departures' pop-ups where they are this frame.
+    var popupAnchors: [HubAnchor] {
+        guard !popups.isEmpty else { return [] }
         let life: Float = 3.4
-        return snapshotAnchors + popups.map { popup in
+        return popups.map { popup in
             let age = min(1, max(0, (time - popup.born) / life))
             let rise = 8 + 22 * (1 - (1 - age) * (1 - age))
             return HubAnchor(id: "popup\(popup.id)", position: popup.position + [0, rise, 0],
@@ -403,7 +431,7 @@ final class HubDynamics {
     var highlightedRoute: RouteID? {
         didSet {
             guard highlightedRoute != oldValue else { return }
-            routeSignature = ""
+            routeSignature = nil
             if let last = lastLinks { updateRouteFan(last) }
             // Its label lights up now, not at the next snapshot.
             if let snapshot = lastSnapshot { rebuildAnchors(snapshot) }
@@ -502,7 +530,11 @@ final class HubDynamics {
 
     func apply(_ snapshot: HubSnapshot, focus: Int?, groundServices: Int) {
         let wanted = Dictionary(uniqueKeysWithValues: snapshot.occupants.map { ($0.standIndex, $0) })
+        // Another aircraft on the stand is another jet, even of the same
+        // type and livery: reusing the entity would glide the newcomer in
+        // from where the last one's pushback left off, with its dressing.
         for (index, current) in parked where wanted[index] == nil
+            || wanted[index]!.aircraftID != current.occupant.aircraftID
             || wanted[index]!.category != current.occupant.category
             || wanted[index]!.livery != current.occupant.livery {
             current.entity.removeFromParent()
@@ -510,6 +542,7 @@ final class HubDynamics {
             standDressing[index]?.removeFromParent()
             standDressing[index] = nil
             standCrowds[index] = nil
+            pushbackTugs[index] = nil
             parked[index] = nil
             parkTargets[index] = nil
         }
@@ -538,6 +571,7 @@ final class HubDynamics {
                 dressing.name = signature
                 root.addChild(dressing)
                 standDressing[index] = dressing
+                attachPushbackTug(to: e, index: index, occupant: occupant)
             }
         }
         if focus != focusStand || (focus.map { parked[$0]?.occupant.category } ?? nil) != pulseCategory {
@@ -589,6 +623,24 @@ final class HubDynamics {
     }
 
     private var parkTargets: [Int: SIMD3<Float>] = [:]
+    /// The tug pushing each jet back, a child of the jet.
+    private var pushbackTugs: [Int: Entity] = [:]
+
+    /// During pushback the tug rides on the jet's nose — a child of the jet,
+    /// in its own frame (+x forward, the nose `length / 2 + 2` ahead of its
+    /// centre, as `place`) — so it backs out with the jet's glide instead of
+    /// staying where the pushback began. Off again at any other stage.
+    private func attachPushbackTug(to jet: Entity, index: Int, occupant: HubStandOccupant) {
+        pushbackTugs[index]?.removeFromParent()
+        pushbackTugs[index] = nil
+        guard occupant.stage == .pushback else { return }
+        let m = HubModels.metrics(occupant.category)
+        let tug = vehicleEntity(.tug)
+        tug.position = [m.length / 2 + 2 + 6, 0, 0]
+        tug.orientation = simd_quatf(angle: .pi, axis: [0, 1, 0])
+        jet.addChild(tug)
+        pushbackTugs[index] = tug
+    }
 
     /// Turnaround vehicles, crew and passengers around one stand. The
     /// vehicles and cones are merged into one batch per material; the crew
@@ -619,7 +671,11 @@ final class HubDynamics {
             batch.add(models.rawBlob(), matrix: at * HubMeshBatch.scale(SIMD3<Float>(shadowLength, 1, 3.6)))
         }
         let stage = occupant.stage
-        let busy = stage != nil && stage != .departed
+        // The turnaround's vehicles, cones and crew stay round the jet until
+        // it pushes back: at pushback it reverses about 24 m through where
+        // they stood, so they are gone, and its tug moves with it
+        // (`attachPushbackTug`).
+        let busy = stage != nil && stage != .departed && stage != .pushback
         if busy {
             // Belt loader at the forward hold, baggage train behind it.
             put(.beltLoader, nose - fwd * (m.length * 0.22) + right * (m.radius + 3.2), yaw + .pi / 2 + 0.25)
@@ -641,8 +697,8 @@ final class HubDynamics {
         if level > 1 && busy {
             put(.tanker, nose - fwd * (m.length + 10) + right * 6, yaw + .pi / 2)
         }
-        if stage == .pushback || stage == .boarding {
-            put(.tug, nose + fwd * 6 - fwd * Float(stage == .pushback ? occupant.stageProgress * 24 : 0), yaw + .pi)
+        if stage == .boarding {
+            put(.tug, nose + fwd * 6, yaw + .pi)
         }
         if !stand.hasBridge && busy {
             put(.bus, nose - fwd * (m.length * 0.3) - right * (m.radius + 12), yaw)
@@ -685,10 +741,11 @@ final class HubDynamics {
                                                motion: .loop(stand.queue, offset: Float(k) / Float(count), speed: speed)))
             }
         }
-        // A 3 GB device animates the focused stand's people only (32 at
-        // most); the other stands' crew and queues stand where they would
-        // start, merged into the stand's batch, which costs nothing a frame.
-        if HubDevice.isLowMemory && !focused {
+        // A reduced-tier device, or one whose frames ran long, animates the
+        // focused stand's people only (32 at most); the other stands' crew
+        // and queues stand where they would start, merged into the stand's
+        // batch, which costs nothing a frame.
+        if reducedCrowds && !focused {
             for (k, walker) in walkers.enumerated() where walker.figure < crowdFigures.count {
                 batch.add(crowdFigures[walker.figure], matrix: HubCrowd.startPose(walker, index: k)) { key in
                     switch key {
@@ -727,6 +784,7 @@ final class HubDynamics {
         overlays.children.removeAll()
         pulse.removeAll()
         ringSteps.removeAll()
+        ringFallbackSteps.removeAll()
         pulseCategory = nil
         guard let index = focusStand, index < layout.stands.count else { return }
         let stand = layout.stands[index]
@@ -767,6 +825,7 @@ final class HubDynamics {
             pulse.append(ring)
         }
         ringSteps = Array(repeating: -1, count: pulse.count)
+        ringFallbackSteps = ringSteps
     }
 
     /// The scene repainted every material for the time of day, the rings'
@@ -907,8 +966,15 @@ final class HubDynamics {
     /// a light for each daily round trip running out and back along them.
     private func updateRouteFan(_ links: [HubRouteLink]) {
         lastLinks = links
-        let signature = links.map { "\($0.routeID.raw):\(Self.band($0.loadFactor)):\($0.dailyRoundTrips)" }
-            .joined(separator: ",") + "|\(highlightedRoute?.raw ?? -1)"
+        var hasher = Hasher()
+        hasher.combine(links.count)
+        for link in links {
+            hasher.combine(link.routeID.raw)
+            hasher.combine(Self.band(link.loadFactor))
+            hasher.combine(link.dailyRoundTrips)
+        }
+        hasher.combine(highlightedRoute?.raw ?? -1)
+        let signature = hasher.finalize()
         guard signature != routeSignature else { return }
         routeSignature = signature
         routeFan.children.removeAll()
@@ -1157,8 +1223,9 @@ final class HubDynamics {
         var jitter = SplitMix(seed: 7)
         // ~34 people per bay of the hall at a quiet hour, ~84 when full —
         // the reference's hall holds about 28 in one bay's worth of floor.
-        // A 3 GB device draws fewer and animates at most 40 of them.
-        let small = HubDevice.isLowMemory
+        // A reduced-tier device (or one whose frames ran long) draws fewer
+        // and animates at most 40 of them.
+        let small = reducedCrowds
         let bays = max(1, layout.interior.bays)
         let count = min(small ? 180 : 300, bays * (34 + Int(50 * load)))
         let hotspots = layout.interior.hotspots
@@ -1170,6 +1237,12 @@ final class HubDynamics {
         // security to the shops, the shops to the gates — and the rest
         // queue, browse and wait where they are.
         let walking = min(small ? 40 : 110, count * 2 / 5)
+        // The standing figures merge into one batch, but every triangle is
+        // still drawn: authored people are about a thousand each, and 190 of
+        // them would take most of the terminal shot's 250 k budget
+        // (docs/HUB_HANDOFF.md). Capped at about 150 k.
+        let perFigure = max(1, models.rawPerson(0, crew: false).reduce(0) { $0 + $1.1.triangleCount })
+        let standing = min(count - walking, 150_000 / perFigure)
         let spots = hotspots.map { SIMD3<Float>(Float($0.position.x), 1.7, Float($0.position.z)) }
         var walkers: [HubCrowd.Walker] = []
         for k in 0..<walking {
@@ -1183,7 +1256,7 @@ final class HubDynamics {
         } else {
             hallCrowd = nil
         }
-        for k in walking..<count {
+        for k in walking..<(walking + standing) {
             var pick = jitter.unit() * total
             var spot = hotspots[0]
             for h in hotspots {
@@ -1250,8 +1323,10 @@ final class HubDynamics {
             }
         }
         // People walking: queues to the door, crew round the jets, the hall.
-        for crowd in standCrowds.values { crowd.update(dt, detail: crowdDetail) }
-        hallCrowd?.update(dt)
+        // After a quality drop, re-posed every third frame at most.
+        let detail = lowCPU ? max(3, crowdDetail) : crowdDetail
+        for crowd in standCrowds.values { crowd.update(dt, detail: detail) }
+        hallCrowd?.update(dt, detail: lowCPU ? 3 : 1)
         if !popups.isEmpty {
             popups.removeAll { time - $0.born > 3.4 }
             // The last one gone: the labels drop it.
@@ -1306,7 +1381,10 @@ final class HubDynamics {
                         part.components.set(model)
                     }
                 } else {
-                    ring.components.set(OpacityComponent(opacity: fade))
+                    let step = HubMaterials.pulseStep(fade)
+                    guard k < ringFallbackSteps.count, step != ringFallbackSteps[k] else { continue }
+                    ringFallbackSteps[k] = step
+                    ring.components.set(OpacityComponent(opacity: Float(step) / 31))
                 }
             }
         }

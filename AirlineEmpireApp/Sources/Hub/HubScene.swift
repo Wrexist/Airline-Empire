@@ -219,6 +219,9 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
     private var driftRate: Float = 0
     /// Hot or in Low Power Mode (`HubDevice.shouldRest`), read once a second.
     private var resting = false
+    /// Reduce Motion, read with `resting`: no idle turntable, and the camera
+    /// cuts to a shot instead of flying there.
+    private var reduceMotion = false
     private var restCheck: Float = 0
     private var nightValue: Double = 0
     private var lastInteraction = Date()
@@ -246,6 +249,7 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         goal = rig
         spring = HubRigSpring(rig)
         super.init()
+        reduceMotion = UIAccessibility.isReduceMotionEnabled
         HubMaterialTag.registerComponent()
         configureView()
         buildScene()
@@ -262,9 +266,10 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
                                 .disablePersonOcclusion, .disableGroundingShadows]
         arView.environment.background = .color(HubPalette.day.background)
         applyLighting(.day)
-        // Bloom is a full-screen pass a 3 GB device (A12, A13) cannot spare
-        // at 60 frames; it starts there a quality step down, without it.
-        if HubDevice.isLowMemory {
+        // Bloom is a full-screen pass a 3 or 4 GB device (A12, A13; the
+        // reduced tier, `HubDevice.tier`) cannot spare at 60 frames; it
+        // starts there a quality step down, without it.
+        if HubDevice.isReduced {
             quality = 1
         } else if !ProcessInfo.processInfo.arguments.contains("-AEHubNoBloom") {
             post.install(on: arView)
@@ -353,7 +358,11 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
     /// Aspect alone misses a fold: iPhone Duo's outer and inner displays on
     /// their sides are 1.455 and 1.422 — nearly the same ratio at almost
     /// twice the size, and with different chrome over them.
-    private var needsReframe: Bool {
+    var needsReframe: Bool {
+        // Framed before the view was laid out, for the placeholder size: a
+        // window of the placeholder's own shape (a 4:3 iPad) would pass the
+        // tests below and keep that framing.
+        if !framedForRealBounds && arView.bounds.height > 0 { return true }
         if abs(aspect - framedAspect) > 0.05 { return true }
         let size = arView.bounds.size
         guard framedSize.width > 0, framedSize.height > 0 else { return false }
@@ -382,12 +391,13 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         let travel = simd_distance(rig.position, goal.position)
         let turn = abs(goal.yaw - rig.yaw) * 400
         smoothTime = min(0.68, 0.42 + (travel + turn) / 9_000)
-        if !animated {
-            rig = goal
-            spring = HubRigSpring(goal)
-            applyRig()
-        }
+        // With Reduce Motion on the camera cuts to the shot: a flight
+        // across the airfield is the motion it asks to be spared.
+        if !animated || reduceMotion { cutToGoal() }
         let cutaway = shot == .terminal
+        // The hall's people and heatmap are built the first time the
+        // cutaway is seen, not with every visit (`apply`).
+        if cutaway { buildInteriorIfNeeded() }
         layers[.terminalRoof]?.isEnabled = !cutaway
         layers[.terminalShell]?.isEnabled = !cutaway
         layers[.interior]?.isEnabled = cutaway
@@ -396,6 +406,13 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         dynamics.showsRoute = shot == .district || nightValue > 0.5
         applyOverlays()
         lastInteraction = Date()
+    }
+
+    /// Puts the camera on `goal` at once, without the spring's flight.
+    private func cutToGoal() {
+        rig = goal
+        spring = HubRigSpring(goal)
+        applyRig()
     }
 
     /// Flies to a facility site, close enough to watch it built.
@@ -407,6 +424,7 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         yawVelocity = 0
         driftRate = 0
         smoothTime = 0.6
+        if reduceMotion { cutToGoal() }
         applyOverlays()
         projectionsDirty = true
         lastInteraction = Date()
@@ -581,19 +599,48 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
 
     func apply(_ snapshot: HubSnapshot, focus: Int?, groundServices: Int, terminalLoad: Double) {
         dynamics.apply(snapshot, focus: focus, groundServices: groundServices)
+        // The hall (up to 300 people and the heatmap) is only seen in the
+        // terminal cutaway: note the load, and build it when the cutaway
+        // shows (`show`), so a visit that never opens it pays nothing and a
+        // load change in the overview causes no hitch.
+        if !interiorBuilt || abs(lastLoad - terminalLoad) > 0.05 {
+            pendingLoad = terminalLoad
+            if shot == .terminal { buildInteriorIfNeeded() }
+        }
+    }
+
+    /// The terminal load the hall was last built for; the load waiting to be
+    /// built, if it moved enough to matter.
+    private var pendingLoad: Double?
+    private var interiorBuilt = false
+
+    /// Whether the hall's people and heatmap exist (for the tests).
+    var hasInterior: Bool { interiorBuilt }
+
+    /// Builds or rebuilds the hall for the latest load, if it is due.
+    private func buildInteriorIfNeeded() {
+        guard let load = pendingLoad else { return }
+        pendingLoad = nil
+        interiorBuilt = true
+        lastLoad = load
         let bounds = layout.interior.bounds
         let hotspots = layout.interior.hotspots.map { spot in
             (x: CGFloat((spot.position.x - bounds.minX) / bounds.width),
              y: CGFloat((spot.position.z - bounds.minZ) / bounds.depth),
              weight: CGFloat(spot.weight))
         }
-        if materials.heatmap == nil || abs(lastLoad - terminalLoad) > 0.05 {
-            lastLoad = terminalLoad
-            materials.makeHeatmap(hotspots: hotspots, load: CGFloat(terminalLoad), floorWidth: CGFloat(bounds.width),
-                                  floorDepth: CGFloat(bounds.depth))
-            installHeatmap()
-            dynamics.populateInterior(load: terminalLoad)
-        }
+        materials.makeHeatmap(hotspots: hotspots, load: CGFloat(load), floorWidth: CGFloat(bounds.width),
+                              floorDepth: CGFloat(bounds.depth))
+        installHeatmap()
+        dynamics.populateInterior(load: load)
+    }
+
+    /// The hall's crowd was cut for slow frames (`adaptQuality`): rebuild it
+    /// smaller now if it shows, else the next time it does.
+    private func rebuildInteriorForQuality() {
+        guard interiorBuilt else { return }
+        pendingLoad = pendingLoad ?? lastLoad
+        if shot == .terminal { buildInteriorIfNeeded() }
     }
 
     private var lastLoad: Double = -1
@@ -645,14 +692,16 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         // The idle turntable: after five quiet seconds it eases up to a
         // slow orbit over about four seconds, and after a minute eases out
         // again — a hub left open must not re-lay its labels sixty times a
-        // second forever. Never on a hot device or in Low Power Mode.
+        // second forever. Never on a hot device, in Low Power Mode or with
+        // Reduce Motion on.
         restCheck -= dt
         if restCheck <= 0 {
             restCheck = 1
             resting = HubDevice.shouldRest
+            reduceMotion = UIAccessibility.isReduceMotionEnabled
         }
         let quiet = Date().timeIntervalSince(lastInteraction)
-        let idle = idleDrift && !resting && quiet > 5 && quiet < 65
+        let idle = idleDrift && !resting && !reduceMotion && quiet > 5 && quiet < 65
         driftRate += ((idle ? 0.012 : 0) - driftRate) * min(1, dt * 0.6)
         if idle || driftRate > 0.000_1 { goal.yaw += dt * driftRate } else { driftRate = 0 }
         spring.step(to: goal, smoothTime: smoothTime, dt: dt)
@@ -707,6 +756,13 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         }
         guard wanted > quality else { return }
         quality = wanted
+        // Frames running long on a phone are as often the CPU re-posing the
+        // crowds as the GPU: from the first step down, only the focused
+        // stand's people walk and the hall keeps a small crowd.
+        if quality >= 1, !dynamics.lowCPU {
+            dynamics.lowCPU = true
+            rebuildInteriorForQuality()
+        }
         if quality >= 1, bloomInstalled {
             arView.renderCallbacks.postProcess = nil
             bloomInstalled = false
@@ -809,12 +865,14 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
             free.size.width = max(0, min(free.maxX, edge) - free.minX)
         }
         let roomy = free.insetBy(dx: -8, dy: -8)
-        let all = dynamics.anchors
         // The order depends on the focus, the site and what showed last
-        // frame, all of which mark the projection dirty.
-        if dirty || moving || dynamics.anchorsRevision != orderedRevision {
+        // frame, all of which mark the projection dirty. The rising pop-ups
+        // are not in it: they claim no room, so they are projected after
+        // the placed labels, and a pop-up on screen no longer re-sorts every
+        // label every frame.
+        if dirty || dynamics.anchorsRevision != orderedRevision {
             orderedRevision = dynamics.anchorsRevision
-            orderedAnchors = all.enumerated().sorted { a, b in
+            orderedAnchors = dynamics.labelAnchors.enumerated().sorted { a, b in
                 let ra = rank(a.element), rb = rank(b.element)
                 if ra != rb { return ra < rb }
                 let sa = shownAnchors.contains(a.element.id), sb = shownAnchors.contains(b.element.id)
@@ -827,7 +885,9 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         var visible: [HubProjectedAnchor] = []
         visible.reserveCapacity(orderedAnchors.count)
         let forward = rig.target - rig.position
-        for anchor in orderedAnchors {
+        let popups = moving ? dynamics.popupAnchors : []
+        var calloutRect: CGRect?
+        for anchor in [orderedAnchors, popups].joined() {
             switch anchor.kind {
             case .pin: guard shot == .terminal, overlays.contains(.labels) else { continue }
             case .pill: guard shot == .district, overlays.contains(.labels) else { continue }
@@ -843,13 +903,20 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
             guard simd_dot(anchor.position - rig.position, forward) > 0,
                   let p = arView.project(anchor.position),
                   p.x > -40, p.y > -40, p.x < size.width + 40, p.y < size.height + 40 else { continue }
+            var point = p
             if case .callout = anchor.kind {
-                // Never hidden: the overlay holds it inside the free band
-                // over its jet (`HubAnchorOverlay.calloutCenter`). It claims
-                // its box first, so nothing is laid over it.
+                // Never hidden: held inside the free band over its jet, and
+                // drawn where its box is reserved — the box's centre is the
+                // point the overlay draws it at, so the two cannot disagree.
+                // It claims its box first, so nothing is laid over it.
                 let box = Self.calloutBox(p, compact: mode == .landscape, in: free)
                 placedBoxes.append(box)
                 labelBoxes.append(box)
+                calloutRect = box
+                point = CGPoint(x: box.midX, y: box.midY)
+            } else if case .popup = anchor.kind {
+                // A pop-up floats free, but not over the callout.
+                if let calloutRect, Self.popupBox(at: p).intersects(calloutRect) { continue }
             } else if let box = Self.labelBox(anchor.kind, at: p) {
                 let region = shownAnchors.contains(anchor.id) ? roomy : free
                 // The site being watched is the subject, framed to fill the
@@ -866,7 +933,7 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
                 default: break
                 }
             }
-            visible.append(HubProjectedAnchor(anchor: anchor, point: p))
+            visible.append(HubProjectedAnchor(anchor: anchor, point: point))
         }
         shownScratch.removeAll(keepingCapacity: true)
         for item in visible { shownScratch.insert(item.id) }
@@ -899,9 +966,16 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
+    /// About where a pop-up (`HubPopupView`, one line in a 26 pt capsule)
+    /// is drawn, centred on its anchor.
+    private static func popupBox(at p: CGPoint) -> CGRect {
+        CGRect(x: p.x - 70, y: p.y - 13, width: 140, height: 26)
+    }
+
     /// The callout's box: over its jet, held inside `free`, the size of
-    /// `HubCallout` (one line and a bar on a phone on its side).
-    private static func calloutBox(_ p: CGPoint, compact: Bool, in free: CGRect) -> CGRect {
+    /// `HubCallout` (one line and a bar on a phone on its side). Its centre
+    /// is where the overlay draws the callout (`HubProjectedAnchor.point`).
+    static func calloutBox(_ p: CGPoint, compact: Bool, in free: CGRect) -> CGRect {
         let half = compact ? CGSize(width: 110, height: 30) : CGSize(width: 118, height: 80)
         let left = free.minX + half.width, right = max(left, free.maxX - half.width)
         let top = free.minY + half.height, bottom = max(top, free.maxY - half.height)

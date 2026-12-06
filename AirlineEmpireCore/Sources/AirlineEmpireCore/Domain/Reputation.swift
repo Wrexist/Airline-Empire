@@ -24,11 +24,34 @@ public struct Reputation: Equatable, Codable, Sendable {
         farePositionEWMA = 1.0
     }
 
-    /// Blended 0…1 score (weights in tuning would be over-config; these are
-    /// design constants — docs/GAME_BALANCE.md §5).
+    /// How much each component counts toward `score`. Weights in tuning
+    /// would be over-config; these are design constants
+    /// (docs/GAME_BALANCE.md §5). Public so the screens that explain the
+    /// blend quote these numbers instead of a hand-typed copy that drifts
+    /// the next time they are retuned (MGMT-19).
+    public struct Weights: Equatable, Sendable {
+        public let punctuality: Double
+        public let reliability: Double
+        public let service: Double
+        public let comfort: Double
+        public let valuePerception: Double
+
+        /// Always 1: the score stays on the same 0…1 scale as its parts.
+        public var total: Double {
+            punctuality + reliability + service + comfort + valuePerception
+        }
+    }
+
+    public static let weights = Weights(punctuality: 0.25, reliability: 0.25,
+                                        service: 0.20, comfort: 0.15,
+                                        valuePerception: 0.15)
+
+    /// Blended 0…1 score, weighted by `Reputation.weights`.
     public var score: Double {
-        0.25 * punctuality + 0.25 * reliability + 0.20 * service
-            + 0.15 * comfort + 0.15 * valuePerception
+        let w = Reputation.weights
+        return w.punctuality * punctuality + w.reliability * reliability
+            + w.service * service + w.comfort * comfort
+            + w.valuePerception * valuePerception
     }
 
     /// Demand attractiveness multiplier: ×0.8 (dismal) … ×1.25 (excellent);

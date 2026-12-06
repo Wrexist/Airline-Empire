@@ -94,12 +94,16 @@ extension ReputationSystem {
     /// ground-experience capability bump. One definition for the daily system,
     /// the aircraft experience profile and the service-policy preview, so a
     /// forecast cannot promise a different target than the engine delivers.
+    /// What the ground-experience capability adds to the player's service
+    /// target, before the clamp at 1. Public so copy quotes it (MGMT-19).
+    public static let groundExperienceBonus = 0.08
+
     public static func serviceTarget(for tier: ServiceTier, isPlayer: Bool,
                                      hasGroundExperience: Bool,
                                      tuning: ReputationTuning) -> Double {
         var target = tuning.serviceTarget(tier)
         if isPlayer, hasGroundExperience {
-            target = min(1, target + 0.08)
+            target = min(1, target + groundExperienceBonus)
         }
         return target
     }

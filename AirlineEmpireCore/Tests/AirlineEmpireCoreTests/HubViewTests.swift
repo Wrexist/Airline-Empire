@@ -653,6 +653,33 @@ struct HubSnapshotTests {
         #expect(held.focusStand == snapshot.focusStand)
     }
 
+    /// HUB-02: an aircraft landing at or leaving the hub moves one stand's
+    /// worth of background traffic, never the whole apron's types and liveries.
+    @Test func trafficStandsKeepTheirJetsWhenAnAircraftMoves() throws {
+        let (engine, airline, _) = try DemandFixtures.market(fare: Money.dollars(129))
+        let layout = HubLayout.make(airport: engine.catalog.airport("MET")!)
+        let parked = try #require(engine.state.hubSnapshot(airport: "MET", catalog: engine.catalog, layout: layout))
+        #expect(parked.occupants.contains { $0.operatorKind == .player })
+        // The same moment with the player's jet away from the hub.
+        var away = engine.state
+        for id in away.orderedAircraftIDs where away.aircraft[id]?.owner == airline {
+            away.aircraft[id]?.location = "COS"
+        }
+        let left = try #require(away.hubSnapshot(airport: "MET", catalog: engine.catalog, layout: layout))
+        #expect(!left.occupants.contains { $0.operatorKind == .player })
+        let before = parked.occupants.filter { $0.operatorKind == .traffic }
+        let after = Dictionary(uniqueKeysWithValues: left.occupants.filter { $0.operatorKind == .traffic }
+            .map { ($0.standIndex, $0) })
+        #expect(!before.isEmpty)
+        // Every traffic jet that stood there still does, unchanged.
+        for occupant in before {
+            #expect(after[occupant.standIndex] == occupant, "stand \(occupant.standIndex) changed")
+        }
+        // At most the one stand the player's jet freed is filled again.
+        #expect(after.count - before.count <= 1)
+        #expect(after.keys.filter { key in !before.contains { $0.standIndex == key } }.count <= 1)
+    }
+
     @Test func busierAirportsFillMoreStands() throws {
         let catalog = try ContentCatalog.loadBundled()
         let state = Fixtures.newState()

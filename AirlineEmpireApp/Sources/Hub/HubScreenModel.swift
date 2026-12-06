@@ -117,11 +117,22 @@ final class HubScreenModel {
     var searchQuery = ""
     private(set) var overlays: Set<HubOverlay> = Set(HubOverlay.allCases)
     private(set) var highlightedRoute: RouteID?
-    /// Set by the screen: opens another airport of the network.
-    var switchHub: ((AirportCode) -> Void)?
+    /// Another airport of the network, chosen in the hubs panel; the screen
+    /// watches it (`onChange`) and swaps the airport. A request the screen
+    /// observes rather than a closure it sets: a closure from the screen
+    /// would capture the view, and with it the `@State` box that holds this
+    /// model, so the model, its `ARView` and the whole scene would outlive
+    /// every visit (HUB-01).
+    private(set) var requestedHub: AirportCode?
+
+    func requestHub(_ code: AirportCode) {
+        guard code != airport else { return }
+        requestedHub = code
+    }
     /// Set by the screen: sends the facility change to the simulation (the
     /// same command the Airport Services screen sends); nil when accepted
-    /// for now, or why it was refused.
+    /// for now, or why it was refused. It must not capture the screen (see
+    /// `requestedHub`).
     var requestUpgrade: ((HubFacilityKind, Int) -> CommandRejection?)?
     /// The facility whose next level has been ordered and not yet seen in a
     /// snapshot.
@@ -183,7 +194,7 @@ final class HubScreenModel {
     }
 
     /// Set by the screen: plays a hub cue (docs/HUB_PROGRESSION_PLAN.md §6,
-    /// "Audio").
+    /// "Audio"). It must not capture the screen (see `requestedHub`).
     var onCue: ((AudioCue) -> Void)?
 
     /// The opening of a building: the camera flies to it if nothing else is
@@ -337,6 +348,7 @@ final class HubScreenModel {
         }
         let first = snapshot == nil
         let previousStatus = snapshot?.status.status
+        let previousLevels = snapshot?.upgrades.map(\.level)
         groundServices = state.playerAirline?.facilities(at: airport).groundServices ?? groundServices
         var opened: [HubUpgradeOffer] = []
         if let previous = snapshot {
@@ -379,7 +391,10 @@ final class HubScreenModel {
         // Buildings that opened while the player was elsewhere get their
         // ceremony once, the next time this hub is opened.
         let missed = HubSeenBuildings.missed(at: airport, offers: next.upgrades, first: first)
-        HubSeenBuildings.remember(next.upgrades, at: airport)
+        // Written when a level moves, not on every tick's refresh.
+        if first || previousLevels != next.upgrades.map(\.level) {
+            HubSeenBuildings.remember(next.upgrades, at: airport)
+        }
         if first {
             let forced = Self.forcedCeremony.flatMap { kind in next.upgrades.first { $0.kind == kind } }
             if let offer = forced ?? missed.first {
