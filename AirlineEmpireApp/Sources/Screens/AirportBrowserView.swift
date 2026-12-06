@@ -96,7 +96,11 @@ struct AirportBrowserView: View {
                                 airportRow(row)
                                 Spacer(minLength: 0)
                                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(AETheme.mutedText)
+                                    .accessibilityHidden(true)
                             }
+                            // A plain button in a List hit-tests only what it
+                            // paints: the gap beside the chevron was dead.
+                            .contentShape(Rectangle())
                         }.buttonStyle(.plain)
                             .aeListRow()
                             .accessibilityIdentifier("ae-airport-row-\(row.code.raw)")
@@ -133,9 +137,15 @@ struct AirportBrowserView: View {
     /// reachable at the very start of a game, when the airline serves none.
     private var emptyMessage: String {
         if scope == .reachable {
+            // With no aircraft nothing is reachable, and blaming reach told
+            // a player who owns none about "the aircraft you own".
+            if let snapshot = controller.snapshot, let player = snapshot.playerAirline,
+               snapshot.fleet(of: player.id).isEmpty {
+                return "You own no aircraft yet — acquire one to see where it can fly."
+            }
             return "No airport is reachable from your network with the aircraft you own."
         }
-        if search.isEmpty {
+        if SearchMatch.needle(search).isEmpty {
             return scope == .mine
                 ? "You do not serve any airport yet."
                 : "No airports are available."
@@ -156,13 +166,12 @@ struct AirportBrowserView: View {
             .compactMap { catalog.aircraftType($0.typeCode) }
         // Hoisted: this was rebuilt inside the loop, once per airport.
         let origins = mine.union([player.homeAirport])
-        let needle = search.uppercased()
+        // Trimmed and diacritic-blind, as every planning search is
+        // (`SearchMatch`): "zurich " now finds Zürich.
+        let needle = SearchMatch.needle(search)
         return catalog.orderedAirportCodes.compactMap { code -> Row? in
             guard let spec = catalog.airport(code) else { return nil }
-            if !needle.isEmpty,
-               !code.raw.uppercased().contains(needle),
-               !spec.city.uppercased().contains(needle),
-               !spec.country.uppercased().contains(needle) { return nil }
+            if !SearchMatch.matches(needle, in: [code.raw, spec.city, spec.country]) { return nil }
             let served = mine.contains(code)
             let reachable = !fleet.isEmpty && origins.contains { origin in
                 origin != code && fleet.contains { type in
@@ -215,6 +224,8 @@ struct AirportBrowserView: View {
                 }
                 AEBadge(text: "\(Format.count(Int64(row.slotsUsed)))/\(Format.count(Int64(row.spec.slotCapacityPerDay))) slots",
                         color: .secondary)
+                    // Read as words, not "12 slash 40 slots".
+                    .accessibilityLabel("\(Format.count(Int64(row.slotsUsed))) of \(Format.count(Int64(row.spec.slotCapacityPerDay))) daily slots used")
             }
         }
     }

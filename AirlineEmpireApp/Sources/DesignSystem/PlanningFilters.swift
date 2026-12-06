@@ -16,20 +16,26 @@ struct PlanningFilters<Value: Hashable>: View {
         ScrollView(.horizontal) {
             HStack(spacing: AETheme.spacingXS) {
                 ForEach(options) { option in
+                    let selected = selection == option.value
                     Button { selection = option.value } label: {
-                        Label(option.title, systemImage: option.symbol)
-                            .font(.subheadline.weight(.medium))
+                        // Selection is carried by weight and a check as well
+                        // as the fill: a 20% tint alone was colour carrying
+                        // meaning on its own (DS-09). The ink stays primary,
+                        // which reads on the tint where the accent would not.
+                        Label(option.title, systemImage: selected ? "checkmark" : option.symbol)
+                            .font(.subheadline.weight(selected ? .semibold : .medium))
                             .fixedSize()
                             .padding(.horizontal, 14)
                             .frame(minHeight: 44)
-                            .background(selection == option.value
+                            .background(selected
                                 ? AETheme.accent.opacity(0.2) : .clear, in: Capsule())
-                            // Plain buttons otherwise hit only their painted
-                            // text when the unselected background is clear.
+                            // A button otherwise hits only its painted text
+                            // when the unselected background is clear.
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selection == option.value ? .isSelected : [])
+                    // Press feedback, as every other tappable surface has.
+                    .buttonStyle(.aePress)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             .padding(4)
@@ -37,5 +43,26 @@ struct PlanningFilters<Value: Hashable>: View {
         .scrollIndicators(.hidden)
         .aeGlass(in: RoundedRectangle(cornerRadius: 28))
         .aeAnimation(AEMotion.selection, value: selection)
+    }
+}
+
+/// How every search field in the planning screens matches what was typed.
+///
+/// Each screen used `uppercased()` + `contains`, untrimmed: iOS autocorrect
+/// leaves "London " with a trailing space, which matched nothing, and "Sao"
+/// did not find São Paulo nor "Zurich" Zürich (APP-OPS-09). One rule, so the
+/// route board, the open-route sheet and the airport browser cannot answer
+/// the same query differently.
+enum SearchMatch {
+    /// What was typed, without the whitespace around it. Empty means "no
+    /// search": a field holding only a space should not hide everything.
+    static func needle(_ search: String) -> String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Whether any field contains the needle, ignoring case and diacritics
+    /// the way Finder and Spotlight do. An empty needle matches everything.
+    static func matches(_ needle: String, in fields: [String]) -> Bool {
+        needle.isEmpty || fields.contains { $0.localizedStandardContains(needle) }
     }
 }

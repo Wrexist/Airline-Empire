@@ -402,7 +402,7 @@ struct SpeedControl: View {
             } label: {
                 Image(systemName: "sunrise")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(AETheme.ember)
+                    .foregroundStyle(AETheme.emberInk)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Capsule(style: .continuous))
             }
@@ -422,7 +422,7 @@ struct SpeedControl: View {
                 } label: {
                     Image(systemName: "forward.end")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(AETheme.ember)
+                        .foregroundStyle(AETheme.emberInk)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Capsule(style: .continuous))
                 }

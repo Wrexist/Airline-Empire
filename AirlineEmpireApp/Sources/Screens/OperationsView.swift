@@ -29,7 +29,7 @@ struct OperationsView: View {
                         CompetitorsView()
                     }
                     hubLink(title: "Progression", icon: "chart.line.uptrend.xyaxis",
-                            subtitle: "Your era, capability programs and missions",
+                            subtitle: "Your era, capability programmes and missions",
                             badge: progressionBadge) {
                         ProgressionView()
                     }
@@ -67,7 +67,8 @@ struct OperationsView: View {
         // that walks the routes, fleet and asset valuation on every pass.
         if let dashboard = controller.dashboard {
             AEMetricStrip([
-                AEMetric("fuel per ton",
+                // "tonne", as the Economy screen's "Price per tonne" says it.
+                AEMetric("fuel per tonne",
                          Format.money(dashboard.fuelPricePerTon)),
                 AEMetric("economy",
                          Format.decimal(dashboard.economicIndex, places: 2),
@@ -123,6 +124,9 @@ struct OperationsView: View {
             return ("\(summary.contestedRoutes) contested", AETheme.caution)
         }
         let alive = summary.rivals.filter { $0.status == .active }.count
+        // Nothing to report is no badge: a muted "0 flying" was noise over a
+        // screen that says "No rivals" (APP-OPS-24).
+        guard alive > 0 else { return nil }
         return ("\(alive) flying", AETheme.mutedText)
     }
 
@@ -361,18 +365,25 @@ struct WorldEventsView: View {
                     let roundTrips = affected.reduce(0) { $0 + $1.dailyRoundTrips }
                     Text("\(affected.count) of your routes \(affected.count == 1 ? "is" : "are") in its path — \(roundTrips) round \(roundTrips == 1 ? "trip" : "trips") a day:")
                         .font(.subheadline.weight(.medium))
+                    // Shaped like the exposure card's links: the whole row
+                    // taps, not just its text, and the pair reads the way it
+                    // does there (APP-OPS-07).
                     ForEach(affected, id: \.id) { route in
                         NavigationLink(value: route.id) {
                             HStack {
-                                Text("\(route.origin.raw) – \(route.destination.raw)")
+                                Text(Vocab.pair(route.origin, route.destination))
                                     .font(.subheadline)
                                 Spacer()
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
                                     .foregroundStyle(AETheme.mutedText)
+                                    .accessibilityHidden(true)
                             }
                             .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.aePress)
+                        .accessibilityIdentifier("ae-event-route")
                     }
                 }
             }
@@ -397,16 +408,33 @@ struct WorldEventsView: View {
     }
 
     private func timing(_ event: WorldEvent, snapshot: GameState) -> String {
-        let now = snapshot.clock.now
-        let endDate = GameCalendar.date(at: event.endsAt, startYear: snapshot.meta.startYear)
-        if !event.hasStarted {
-            let days = Int(max(0, event.beginsAt.rawMinutes - now.rawMinutes)
-                / GameCalendar.minutesPerDay)
-            return days == 0 ? "Starts today" : "Starts in \(Format.days(days))"
+        Self.timingText(hasStarted: event.hasStarted, beginsAt: event.beginsAt,
+                        endsAt: event.endsAt, now: snapshot.clock.now,
+                        startYear: snapshot.meta.startYear)
+    }
+
+    /// Counted in calendar days, not floored durations (APP-OPS-04). At
+    /// 20:00 an event beginning at 06:00 tomorrow is ten hours away, which
+    /// the old arithmetic called "Starts today"; one ending in 47 hours said
+    /// "1 day left" beside an end date two days out. The day index is the
+    /// one the printed date comes from, so the two always agree.
+    static func timingText(hasStarted: Bool, beginsAt: SimTime, endsAt: SimTime,
+                           now: SimTime, startYear: Int) -> String {
+        if !hasStarted {
+            let days = Int(max(0, beginsAt.dayIndex - now.dayIndex))
+            switch days {
+            case 0: return "Starts today"
+            case 1: return "Starts tomorrow"
+            default: return "Starts in \(Format.days(days))"
+            }
         }
-        let days = Int(max(0, event.endsAt.rawMinutes - now.rawMinutes)
-            / GameCalendar.minutesPerDay)
-        return days == 0 ? "Ends today" : "Until \(Format.longDate(endDate)) · \(Format.days(days)) left"
+        let endDate = GameCalendar.date(at: endsAt, startYear: startYear)
+        let days = Int(max(0, endsAt.dayIndex - now.dayIndex))
+        switch days {
+        case 0: return "Ends today"
+        case 1: return "Until \(Format.longDate(endDate)) · ends tomorrow"
+        default: return "Until \(Format.longDate(endDate)) · \(Format.days(days)) left"
+        }
     }
 }
 
@@ -721,7 +749,9 @@ struct CompetitorsView: View {
                     }
                 }
                 if rival.status != .collapsed {
-                    HStack(spacing: AETheme.spacingS) {
+                    // A chip row, not a bare HStack: at accessibility sizes
+                    // three badges side by side wrapped mid-word (APP-OPS-20).
+                    AEChipRow {
                         AEBadge(text: "\(rival.fleet) aircraft", color: .secondary)
                         AEBadge(text: "\(rival.routes) \(rival.routes == 1 ? "route" : "routes")",
                                 color: .secondary)
