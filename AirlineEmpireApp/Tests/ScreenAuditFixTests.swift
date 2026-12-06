@@ -42,7 +42,7 @@ final class ScreenAuditFixTests: XCTestCase {
     @MainActor
     func testRescueTermsAreCoresTerms() {
         XCTAssertEqual(RescueOfferCard.rate,
-                       Format.percent(Double(RescueOffer.annualRateBasisPoints) / 10_000))
+                       Format.rate(basisPoints: RescueOffer.annualRateBasisPoints))
         XCTAssertTrue(RescueOfferCard.terms.contains("\(RescueOffer.termMonths) months"),
                       RescueOfferCard.terms)
     }

@@ -140,6 +140,67 @@ struct AdvisoryModelTests {
             await session.snapshot.solvencyModel(for: player, catalog: catalog))
         // No month has closed yet, so there is nothing to extrapolate from.
         #expect(model.monthsOfRunway == nil)
+        #expect(model.runway == .noHistory)
+        #expect(model.lastMonthNet == nil)
+    }
+
+    /// A closed month with the given net result, appended straight to the
+    /// finance history (test surgery: no month boundary is run).
+    private func withClosedMonth(_ state: GameState, player: AirlineID,
+                                 netCents: Int64) -> GameState {
+        var state = state
+        state.finance.append(
+            MonthlyStatement(year: 2030, month: 1,
+                             byCategory: [netCents < 0 ? .overhead : .ticketRevenue: netCents]),
+            for: player, keeping: 12)
+        return state
+    }
+
+    private func withCash(_ state: GameState, player: AirlineID, _ cash: Money) -> GameState {
+        var state = state
+        let balance = state.ledger.balance(of: player)
+        state.ledger.post(airline: player, category: .overhead,
+                          amount: cash - balance, at: state.clock.now,
+                          memo: "test cash")
+        return state
+    }
+
+    /// MGMT-01: the overdrawn, loss-making airline is the one a "no runway
+    /// figure" must never be read as "profitable" for.
+    @Test("An overdrawn airline after a losing month reports overdrawn, not profitable")
+    func overdrawnLosingAirlineIsOverdrawn() async throws {
+        let (session, player, catalog) = try await world()
+        var state = await session.snapshot
+        state = withClosedMonth(state, player: player, netCents: -5_000_000_00)
+        state = withCash(state, player: player, Money.dollars(-1_000_000))
+        let model = try #require(state.solvencyModel(for: player, catalog: catalog))
+        #expect(model.runway == .overdrawn)
+        #expect(model.monthsOfRunway == nil)
+        #expect(model.lastMonthNet?.isNegative == true)
+        #expect(model.stage >= .watch)
+    }
+
+    @Test("Cash in hand after a losing month reports months of runway")
+    func losingMonthWithCashReportsMonths() async throws {
+        let (session, player, catalog) = try await world()
+        var state = await session.snapshot
+        state = withClosedMonth(state, player: player, netCents: -10_000_000_00)
+        state = withCash(state, player: player, Money.dollars(25_000_000))
+        let model = try #require(state.solvencyModel(for: player, catalog: catalog))
+        #expect(model.runway == .months(2.5))
+        #expect(model.monthsOfRunway == 2.5)
+        #expect(model.stage == .watch)
+    }
+
+    @Test("A profitable last month with cash in hand reports profitable")
+    func profitableMonthReportsProfitable() async throws {
+        let (session, player, catalog) = try await world()
+        var state = await session.snapshot
+        state = withClosedMonth(state, player: player, netCents: 3_000_000_00)
+        let model = try #require(state.solvencyModel(for: player, catalog: catalog))
+        #expect(model.runway == .profitable)
+        #expect(model.lastMonthNet == Money.dollars(3_000_000))
+        #expect(model.stage == .healthy)
     }
 
     @Test("An unknown airline has no solvency model")

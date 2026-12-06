@@ -183,7 +183,7 @@ enum Vocab {
         switch era {
         case .startup: "One aircraft, one route, everything to prove"
         case .regional: "A real regional carrier — large narrowbodies open up"
-        case .national: "Widebodies, and capability programs open"
+        case .national: "Widebodies, and capability programmes open"
         case .international: "The whole catalogue; the world is the market"
         case .empire: "A network other airlines plan around"
         }
@@ -810,7 +810,12 @@ extension Vocab {
         case .tooEarly:
             return "Contested — the market has not split a day between you yet."
         case .leading, .even, .trailing:
-            guard let share = model.playerShareToday, let even = model.evenShare else {
+            // `Int(1 / even)` below would trap on 0, NaN, infinity or a share
+            // so small its inverse overflows. Core always
+            // builds the even share as 1/carriers today, so this is a guard,
+            // not a fix for a live crash (DS-11).
+            guard let share = model.playerShareToday, let even = model.evenShare,
+                  even > 0, even.isFinite, (1 / even).isFinite, 1 / even < 10_000 else {
                 return nil
             }
             let carriers = Int((1 / even).rounded())
@@ -1002,8 +1007,13 @@ extension Vocab {
         switch kind {
         case .insolvency(let days, _):
             guard let days else { return "The airline is overdrawn" }
-            return days == 1 ? "Administration tomorrow"
-                            : "Administration in \(days) days"
+            // `0` is "due at the very next daily tick" (SolvencyModel), so
+            // it must not read as a countdown that has time left in it.
+            switch days {
+            case ...0: return "Administration today"
+            case 1: return "Administration tomorrow"
+            default: return "Administration in \(days) days"
+            }
         case .idleAircraft(let count):
             return count == 1 ? "One aircraft is idle"
                               : "\(count) aircraft are idle"
@@ -1032,4 +1042,21 @@ extension Vocab {
             return "Fares, frequency or the aircraft — the routes board shows which."
         }
     }
+}
+
+// MARK: - Administration
+
+extension Vocab {
+    /// What administration does to the fleet, said once. `SolvencySystem`
+    /// returns idle leases, fire-sells idle owned aircraft, then strips
+    /// aircraft off routes weakest-first until the balance is back at zero
+    /// (EconomySystem `administer`). The copy used to say only idle aircraft
+    /// went, which told a player their flying fleet was safe when it was not
+    /// (MGMT-04). Both surfaces that describe it read from here.
+    static let administrationConsequence =
+        "Administration returns leases and fire-sells aircraft, idle ones first and then those on your weakest routes, and scars your reputation."
+
+    /// The feed line for the player's own administration.
+    static let administrationFeedLine =
+        "Your airline has entered administration — aircraft were sold or returned to pay creditors"
 }

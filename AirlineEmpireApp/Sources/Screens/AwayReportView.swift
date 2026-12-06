@@ -97,11 +97,13 @@ struct AwayReportSheet: View {
         if let snapshot = controller.snapshot, let player = snapshot.playerAirline {
             let now = snapshot.clock.now
             for build in (player.facilityConstructions ?? []).sorted(by: { $0.completesAt < $1.completesAt }) {
-                let minutes = max(0, (build.completesAt - now).minutes)
-                let days = Int((minutes + GameCalendar.minutesPerDay - 1) / GameCalendar.minutesPerDay)
+                // Core's own count, as the facility editor uses, so the same
+                // works are not "0 days" there and "1 day" here (MGMT-10).
+                let days = build.daysLeft(at: now)
+                let opens = days == 0 ? "opens today" : "opens in \(Format.days(days))"
                 lines.append(HubLine(
                     id: "works-\(build.airport.raw)-\(build.service)", icon: "hammer.fill",
-                    text: "\(HubFacilityKind(service: build.service).buildingName(build.level)) at \(build.airport.raw): opens in \(Format.days(max(1, days)))",
+                    text: "\(HubFacilityKind(service: build.service).buildingName(build.level)) at \(build.airport.raw): \(opens)",
                     airport: build.airport))
             }
         }
@@ -164,7 +166,9 @@ struct AwayReportSheet: View {
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(report.cashChange.isNegative ? AETheme.negative : AETheme.positive)
                 }
-                HStack(spacing: AETheme.spacingS) {
+                // Wraps, and stacks at accessibility sizes, rather than
+                // squeezing three badges into one line (MGMT-15).
+                AEChipRow {
                     AEBadge(text: "\(Format.count(report.flightsCompleted)) flown",
                             color: AETheme.positive, icon: "airplane")
                     if report.flightsCancelled > 0 {
@@ -220,7 +224,15 @@ struct AwayReportSheet: View {
     private var note: String? {
         switch report.stopReason {
         case .solvency:
-            return "Time stopped early: your cash is at the overdraft floor. The world waited rather than let the administration countdown run without you. Finance has your options."
+            // Name the rescue offer when Core has one: it is shown once, and
+            // Finance now carries it (MGMT-05).
+            let hasRescue = controller.snapshot.flatMap { state in
+                controller.catalog.flatMap { RescueOffer.available(in: state, catalog: $0) }
+            } != nil
+            let options = hasRescue
+                ? "Finance has a rescue offer and your other options."
+                : "Finance has your options."
+            return "Time stopped early: your cash is at the overdraft floor. The world waited rather than let the administration countdown run without you. \(options)"
         case .deadline:
             return "Time stopped early: a mission or contract you hold is about to close. Its last day is yours to play."
         case .airlineInactive:

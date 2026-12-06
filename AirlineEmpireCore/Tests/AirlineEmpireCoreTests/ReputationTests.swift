@@ -22,6 +22,33 @@ struct ReputationTests {
         #expect(abs(top.demandMultiplier(tuning: tuning) - 1.25) < 0.001)
     }
 
+    /// MGMT-19: the published weights are the ones `score` blends with, and
+    /// they keep the score on the 0…1 scale of its parts. The passenger
+    /// screen quotes them, so this is the anchor for its copy.
+    @Test func publishedWeightsSumToOneAndDriveTheScore() throws {
+        let w = Reputation.weights
+        #expect(abs(w.total - 1) < 1e-9)
+        var reputation = Reputation(initial: 0)
+        reputation.service = 1
+        #expect(abs(reputation.score - w.service) < 1e-9)
+        reputation = Reputation(initial: 0)
+        reputation.punctuality = 1
+        #expect(abs(reputation.score - w.punctuality) < 1e-9)
+    }
+
+    /// The ground-experience bonus the copy quotes is the one the target
+    /// applies, clamped at 1.
+    @Test func groundExperienceBonusIsTheAppliedBump() throws {
+        let tuning = ReputationTuning.standard
+        for tier in ServiceTier.allCases {
+            let base = ReputationSystem.serviceTarget(
+                for: tier, isPlayer: true, hasGroundExperience: false, tuning: tuning)
+            let bumped = ReputationSystem.serviceTarget(
+                for: tier, isPlayer: true, hasGroundExperience: true, tuning: tuning)
+            #expect(abs(bumped - min(1, base + ReputationSystem.groundExperienceBonus)) < 1e-9)
+        }
+    }
+
     @Test func reliableOperationBuildsReputation() throws {
         // Anchor market, young reliable aircraft, sane schedule.
         let (engine, airline, _) = try DemandFixtures.market(fare: Money.dollars(129))

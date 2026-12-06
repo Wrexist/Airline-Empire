@@ -117,11 +117,11 @@ struct AirportFacilityEditor: View {
                     HStack {
                         Label(Vocab.runway(spec.runwayClass), systemImage: "airplane.departure")
                         Spacer()
-                        Text("\(Format.count(Int64(spec.terminalCapacityPerDay))) terminal capacity/day")
+                        Text("Terminal handles \(Format.count(Int64(spec.terminalCapacityPerDay))) passengers a day")
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(Vocab.runway(spec.runwayClass))
-                        Text("\(Format.count(Int64(spec.terminalCapacityPerDay))) terminal capacity/day")
+                        Text("Terminal handles \(Format.count(Int64(spec.terminalCapacityPerDay))) passengers a day")
                     }
                 }.font(.caption).foregroundStyle(AETheme.mutedText)
             }
@@ -160,7 +160,11 @@ struct AirportFacilityEditor: View {
                             }
                         }
                         if let building {
-                            Label("Under construction: \(service.levelName(building.level)) opens in \(Format.days(building.daysLeft(at: snapshot.clock.now)))",
+                            // Same count the away report uses; on opening day
+                            // that is 0, which reads "opens today" rather than
+                            // "opens in 0 days" (MGMT-10).
+                            let daysLeft = building.daysLeft(at: snapshot.clock.now)
+                            Label("Under construction: \(service.levelName(building.level)) \(daysLeft == 0 ? "opens today" : "opens in \(Format.days(daysLeft))")",
                                   systemImage: "hammer.fill")
                                 .font(.caption.weight(.semibold)).foregroundStyle(AETheme.caution)
                                 .fixedSize(horizontal: false, vertical: true)

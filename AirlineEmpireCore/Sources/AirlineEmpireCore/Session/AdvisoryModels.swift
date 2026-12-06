@@ -48,11 +48,37 @@ public struct SolvencyModel: Equatable, Sendable {
     /// Administrations already survived. One is the limit; the next failure
     /// is terminal (docs/GAME_DESIGN.md §5).
     public let administrationCount: Int
-    /// Months of cash left at the last closed month's net burn, or nil when
-    /// the last month was profitable or no month has closed. A forecast, not
-    /// a promise — it assumes the coming months look like the last one.
-    public let monthsOfRunway: Double?
+    /// Why there is, or is not, a runway figure. A bare optional used to
+    /// carry three different reasons for "no figure" (no history, a
+    /// profitable month, no cash left) and the Finance screen read the last
+    /// one as the second: an overdrawn, loss-making airline was told in green
+    /// that last month made money (MGMT-01).
+    public enum Runway: Equatable, Sendable {
+        /// No month has closed yet, so there is nothing to extrapolate from.
+        case noHistory
+        /// The last closed month made money (or broke even): no burn.
+        case profitable
+        /// Cash is at or below zero: there is nothing left to burn through,
+        /// whatever last month did. Checked before the others because it is
+        /// the case a player in trouble needs named.
+        case overdrawn
+        /// Months of cash left at the last closed month's net burn. A
+        /// forecast, not a promise — it assumes the coming months look like
+        /// the last one.
+        case months(Double)
+    }
+
+    /// The runway, with the reason when there is no figure.
+    public let runway: Runway
+    /// The last closed month's net profit, or nil when none has closed.
+    public let lastMonthNet: Money?
     public let stage: Stage
+
+    /// Months of cash left at the last closed month's net burn, or nil when
+    /// there is no figure; `runway` says why.
+    public var monthsOfRunway: Double? {
+        if case .months(let months) = runway { months } else { nil }
+    }
 
     /// True when the next failure ends the game rather than restructuring it.
     public var nextFailureIsFatal: Bool { administrationCount >= 1 }
@@ -74,15 +100,22 @@ extension GameState {
 
         // Runway is only meaningful against a month that actually lost money.
         let lastNet = finance.byAirline[airline]?.latest?.netProfit
-        let runway: Double? = {
-            guard let lastNet, lastNet.isNegative, cash > .zero else { return nil }
-            return cash.asDouble / abs(lastNet.asDouble)
-        }()
+        let runway: SolvencyModel.Runway
+        if cash.isNegative || (cash == .zero && (lastNet?.isNegative ?? false)) {
+            runway = .overdrawn
+        } else if let lastNet {
+            runway = lastNet.isNegative
+                ? .months(cash.asDouble / abs(lastNet.asDouble))
+                : .profitable
+        } else {
+            runway = .noHistory
+        }
+        let months: Double? = if case .months(let m) = runway { m } else { nil }
 
         let stage: SolvencyModel.Stage
         if belowFloor {
             stage = .danger
-        } else if cash.isNegative || (runway.map { $0 < 3 } ?? false) {
+        } else if cash.isNegative || (months.map { $0 < 3 } ?? false) {
             stage = .watch
         } else {
             stage = .healthy
@@ -94,7 +127,8 @@ extension GameState {
             graceDays: tuning.administrationGraceDays,
             daysUntilAdministration: remaining,
             administrationCount: a.administrationCount,
-            monthsOfRunway: runway,
+            runway: runway,
+            lastMonthNet: lastNet,
             stage: stage)
     }
 }
