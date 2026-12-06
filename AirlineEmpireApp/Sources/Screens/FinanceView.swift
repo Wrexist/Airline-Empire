@@ -689,23 +689,24 @@ struct FinanceContent: View {
         }
     }
 
-    /// Whether paying off `loan` would be accepted now. Resolved by value,
-    /// like `repay`, because the command addresses loans by index.
+    /// Whether paying off `loan` would be accepted now, asked with the same
+    /// command `repay` sends.
     private func payoffRefusal(_ loan: Loan, player: AirlineID) -> CommandRejection? {
-        guard let index = controller.snapshot?.airlines[player]?.loans.firstIndex(of: loan)
-        else { return nil }
-        return controller.precheck(RepayLoanCommand(airline: player, loanIndex: index))
+        guard let current = controller.snapshot?.airlines[player]?.loans else { return nil }
+        return controller.precheck(RepayLoanCommand(airline: player, loan: loan, in: current))
     }
 
-    /// `RepayLoanCommand` addresses a loan **by array index**, and the index
-    /// a row was rendered with can be stale by the time it is tapped — the
-    /// simulation retires loans on its own schedule. Resolving the index from
-    /// the current snapshot at tap time means the worst case is a no-op rather
-    /// than paying off somebody else's loan (UIUX_FORENSIC_AUDIT UI-021).
+    /// The loan's position in the list a row was rendered from can be stale
+    /// by the time it is tapped — the simulation retires loans on its own
+    /// schedule and a rescue appends one (UIUX_FORENSIC_AUDIT UI-021,
+    /// CORESIM-07). The command pins the loan by its drawdown time as well
+    /// as its current position, so Core pays off this loan or refuses
+    /// (`finance.noSuchLoan`) — never a different one. That also survives a
+    /// monthly payment changing the loan's value between render and tap,
+    /// which a by-value lookup here did not.
     private func repay(_ loan: Loan, player: AirlineID) {
-        guard let current = controller.snapshot?.airlines[player]?.loans,
-              let index = current.firstIndex(of: loan) else { return }
-        controller.submit(RepayLoanCommand(airline: player, loanIndex: index))
+        guard let current = controller.snapshot?.airlines[player]?.loans else { return }
+        controller.submit(RepayLoanCommand(airline: player, loan: loan, in: current))
     }
 }
 

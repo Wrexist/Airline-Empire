@@ -466,6 +466,13 @@ struct RouteDetailView: View {
                               Money(cents: -card.thisMonthBreakdown.crewCents),
                               Money(cents: -card.lastMonthBreakdown.crewCents),
                               showsLast: card.hasClosedMonth)
+                // Catering and cabin service per passenger. The route's direct
+                // profit has subtracted it since CORESIM-06; without this row
+                // the lines above would not add up to the total below.
+                comparisonRow("Passenger service",
+                              Money(cents: -card.thisMonthBreakdown.serviceCents),
+                              Money(cents: -card.lastMonthBreakdown.serviceCents),
+                              showsLast: card.hasClosedMonth)
                 Divider()
                 comparisonRow("Direct operating profit", card.thisMonthProfit,
                               card.lastMonthProfit, showsLast: card.hasClosedMonth,

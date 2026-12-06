@@ -1747,10 +1747,13 @@ struct AircraftShopSheet: View {
         // The wallet as it is now, not as it was when the CTA was tapped:
         // with the clock running, "leaving $X" froze while the cash moved
         // and could disagree with the live check that disables the button
-        // (APP-OPS-10). Only the balance moves; the terms were fixed when
-        // the review opened.
-        let liveCash = controller.snapshot?.ledger.balance(of: request.facts.player)
-        let liveFacts = liveCash.map { request.facts.with(cash: $0) } ?? request.facts
+        // (APP-OPS-10). The balance moves, and so does the clock a lease's
+        // signing charge is worked out from; the terms were fixed when the
+        // review opened.
+        let liveFacts = controller.snapshot.map {
+            request.facts.with(cash: $0.ledger.balance(of: request.facts.player),
+                               now: $0.clock.now)
+        } ?? request.facts
         let blocked = controller.precheck(request.facts.command(for: request.deal))
         return ScrollView {
             VStack(alignment: .leading, spacing: AETheme.spacingL) {
@@ -2356,7 +2359,8 @@ struct AircraftShopSheet: View {
                 tuning: catalog.tuning.fleet),
             cash: snapshot.ledger.balance(of: player),
             player: player,
-            leasePenaltyMonths: catalog.tuning.fleet.earlyLeaseReturnPenaltyMonths)
+            leasePenaltyMonths: catalog.tuning.fleet.earlyLeaseReturnPenaltyMonths,
+            now: snapshot.clock.now, startYear: snapshot.meta.startYear)
     }
 
     /// One spec line: name, a bar against the catalogue's best, the number.
@@ -2466,23 +2470,49 @@ struct ShopDealFacts {
     /// Months of payments Core charges for handing a lease back before its
     /// term ends (`FleetTuning.earlyLeaseReturnPenaltyMonths`).
     let leasePenaltyMonths: Int
+    /// The game clock and start year, for what signing a lease costs now.
+    let now: SimTime
+    let startYear: Int
 
-    /// The same deal against a different balance — the review panel's
-    /// "leaving $X" follows the live wallet (APP-OPS-10).
-    func with(cash: Money) -> ShopDealFacts {
+    /// The same deal against a different balance and clock — the review
+    /// panel's "leaving $X" follows the live wallet (APP-OPS-10), and the
+    /// lease's signing charge shrinks as the month runs on.
+    func with(cash: Money, now: SimTime) -> ShopDealFacts {
         ShopDealFacts(spec: spec, usedAge: usedAge, leaseTermMonths: leaseTermMonths,
                       usedPrice: usedPrice, cash: cash, player: player,
-                      leasePenaltyMonths: leasePenaltyMonths)
+                      leasePenaltyMonths: leasePenaltyMonths,
+                      now: now, startYear: startYear)
     }
 
-    /// What leaves the bank today. For a lease that is the first month —
-    /// Core takes it at signing (`LeaseAircraftCommand`) — so it is the
-    /// price the wallet bar and the confirmation subtract, like the others.
+    /// What signing a lease charges right now, from Core's own arithmetic
+    /// (`LeaseAircraftCommand.signingCharge`): the rest of the current
+    /// month pro rata, with the term's full months billed from the 1st.
+    /// Only a lease signed exactly at the start of a month pays a whole
+    /// month, and that month is then the term's first (`paysFirstMonth`).
+    /// Commands apply between ticks, so the boundary-tick case never applies.
+    var leaseSigning: (charge: Money, paysFirstMonth: Bool) {
+        LeaseAircraftCommand.signingCharge(monthlyRate: spec.leaseMonthly,
+                                           at: now, startYear: startYear)
+    }
+
+    /// What leaves the bank today. For a lease that is the signing charge —
+    /// the rest of this month, not a whole one — so it is the price the
+    /// wallet bar and the confirmation subtract, like the others.
     func price(for option: ShopDeal) -> Money {
         switch option {
         case .new: spec.listPrice
         case .used: usedPrice
+        case .lease: leaseSigning.charge
+        }
+    }
+
+    /// The headline figure on the deal card, read with `subtitle(for:)`:
+    /// a lease is shown at its monthly rate ("per month"), the others at
+    /// what they cost today.
+    func cardPrice(for option: ShopDeal) -> Money {
+        switch option {
         case .lease: spec.leaseMonthly
+        case .new, .used: price(for: option)
         }
     }
 
@@ -2525,9 +2555,12 @@ struct ShopDealFacts {
         case .used:
             "On the apron today, in used condition."
         case .lease:
-            // Not "no cash down": the term's first month is due at signing
-            // (`LeaseAircraftCommand`).
-            "\(Format.money(spec.leaseMonthly))/month for a \(leaseTermMonths)-month term, the first due today."
+            // Not "no cash down": signing pays for the rest of this month
+            // (`LeaseAircraftCommand.signingCharge`), and the term's months
+            // follow from the 1st.
+            leaseSigning.paysFirstMonth
+                ? "\(Format.money(spec.leaseMonthly))/month for a \(leaseTermMonths)-month term, the first due today."
+                : "\(Format.money(spec.leaseMonthly))/month for a \(leaseTermMonths)-month term from the 1st, plus \(Format.money(leaseSigning.charge)) today for the rest of this month."
         }
     }
 
@@ -2570,12 +2603,17 @@ struct ShopDealFacts {
         case .used:
             return "\(now) now, leaving \(after)."
         case .lease:
-            // The terms Core bills: the term's first month at signing, the
-            // rest monthly, then month to month until the aircraft is
-            // returned (`FleetBillingSystem`) — and the early-return penalty
-            // as money rather than as "a penalty".
+            // The terms Core bills: the rest of this month pro rata at
+            // signing (`LeaseAircraftCommand.signingCharge`), the term's
+            // full months from the 1st, then month to month until the
+            // aircraft is returned (`FleetBillingSystem`) — and the
+            // early-return penalty as money rather than as "a penalty".
+            let monthly = Format.money(spec.leaseMonthly)
             let penalty = Format.money(spec.leaseMonthly * Int64(leasePenaltyMonths))
-            return "First payment today: \(now), leaving \(after). The same each month until the \(leaseTermMonths)-month term is up, then month to month until you return it. Returning it before the term ends costs \(penalty)."
+            if leaseSigning.paysFirstMonth {
+                return "First payment today: \(now), leaving \(after). The same each month until the \(leaseTermMonths)-month term is up, then month to month until you return it. Returning it before the term ends costs \(penalty)."
+            }
+            return "Today: \(now) for the rest of this month, leaving \(after). Then \(monthly) a month from the 1st for the \(leaseTermMonths)-month term, and month to month after that until you return it. Returning it before the term ends costs \(penalty)."
         }
     }
 
@@ -2632,7 +2670,7 @@ struct ShopDealPicker: View {
                     .textCase(.uppercase)
                     .foregroundStyle(selected ? facts.tint(for: option)
                                               : AETheme.mutedText)
-                Text(Format.money(facts.price(for: option)))
+                Text(Format.money(facts.cardPrice(for: option)))
                     .font(AEType.body.weight(.bold)).monospacedDigit()
                     .minimumScaleFactor(0.7)
                     .lineLimit(1)
@@ -2659,13 +2697,13 @@ struct ShopDealPicker: View {
         // row, and borderless is the style Lists hit-test per button.
         .buttonStyle(.borderless)
         .accessibilityIdentifier("ae-deal-\(facts.name(for: option))")
-        .accessibilityLabel("\(facts.caption(for: option)), \(facts.spec.manufacturer) \(facts.spec.model), \(Format.money(facts.price(for: option))), \(facts.subtitle(for: option))")
+        .accessibilityLabel("\(facts.caption(for: option)), \(facts.spec.manufacturer) \(facts.spec.model), \(Format.money(facts.cardPrice(for: option))), \(facts.subtitle(for: option))")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// One line that answers "and then what?" for the selected deal, plus a
     /// wallet bar showing what stays in the bank. Every deal gets the bar:
-    /// a lease takes its first month at signing, and hiding the bar for it
+    /// a lease takes the rest of this month at signing, and hiding the bar for it
     /// was what let the card claim "no cash down".
     @ViewBuilder
     private var consequence: some View {

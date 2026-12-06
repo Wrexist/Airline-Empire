@@ -119,6 +119,15 @@ enum Rejections {
                          suggestion: "Borrow less, or pay off a loan in "
                             + "Finance first.")
 
+        // Paying off a loan that is no longer there: its last scheduled
+        // payment went through between the row being drawn and the tap.
+        // Not an invariant (as other `noSuch` codes are) — the repay command
+        // pins the loan the player chose, and this is Core saying it is gone.
+        case "finance.noSuchLoan":
+            return .init(title: "Loan already settled",
+                         explanation: "This loan has already been paid off.",
+                         suggestion: nil)
+
         case "finance.tooManyLoans":
             return .init(title: "Too many loans",
                          explanation: rejection.message,
@@ -172,6 +181,17 @@ enum Rejections {
                          suggestion: "Assign a faster aircraft, or open the "
                             + "route to a nearer airport. A crew base at "
                             + "either end lengthens the day.")
+
+        // The route itself is within range, but the aircraft is parked
+        // where neither end is: the scheduler could never ferry it there, so
+        // it would sit billing for good (CORESIM-01). The Core message names
+        // airport codes; the advice is the part the player can act on.
+        case "route.unreachableFromLocation":
+            return .init(title: "Aircraft too far away",
+                         explanation: "This aircraft can't reach either end "
+                            + "of the route from where it is parked.",
+                         suggestion: "Pick an aircraft based nearer the route, "
+                            + "or one with a longer range.")
 
         case "fleet.alreadyAssigned":
             return .init(title: "Aircraft already flying",

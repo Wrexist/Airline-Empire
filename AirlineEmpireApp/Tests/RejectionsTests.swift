@@ -14,6 +14,7 @@ final class RejectionsTests: XCTestCase {
     private let codes = [
         "airline.badName", "airline.nameTaken",
         "finance.insufficientFunds", "finance.overLeveraged", "finance.tooManyLoans",
+        "finance.noSuchLoan",
         "fleet.alreadyAssigned", "fleet.assigned", "fleet.badLeaseTerm",
         "fleet.badUsedAge", "fleet.cannotSellLeased", "fleet.inFlight",
         "fleet.insufficientFunds", "fleet.notAssigned", "fleet.notDelivered",
@@ -24,7 +25,7 @@ final class RejectionsTests: XCTestCase {
         "route.badFrequency", "route.badPrice", "route.beyondRange",
         "route.duplicate", "route.flightsAirborne", "route.noSlots",
         "route.runwayTooSmall", "route.sameAirport", "route.tooLongForDay",
-        "route.tooShort",
+        "route.tooShort", "route.unreachableFromLocation",
         "aircraft.refitFunds", "airport.insufficientFunds", "aircraft.notOwned",
         "access.proRequired", "app.notConfirmed",
     ]

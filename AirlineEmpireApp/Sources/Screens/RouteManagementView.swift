@@ -329,6 +329,16 @@ struct RoutePlanEditor: View {
                         Text("Review changes").font(.headline)
                         Text("Fare: \(Format.money(original.fare)) to \(Format.money(current.fare))")
                             .font(.subheadline)
+                        if current.fare != original.fare, route.fareToday != nil {
+                            // Core fixes each day's fare when that day's
+                            // passengers book (`Route.fareToday`), so today's
+                            // flights still sell at the old one. A route not
+                            // yet through its first booking day has no
+                            // locked fare, and the change applies at once.
+                            Text("The new fare applies from tomorrow's bookings.")
+                                .font(.caption).foregroundStyle(AETheme.mutedText)
+                                .accessibilityIdentifier("ae-route-fare-from-tomorrow")
+                        }
                         Text("Frequency: \(original.frequency) to \(roundTripsLabel(current.frequency))")
                             .font(.subheadline)
                         Button { confirming = true } label: {
