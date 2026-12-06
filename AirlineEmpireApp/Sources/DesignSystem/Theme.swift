@@ -34,9 +34,15 @@ enum AETheme {
     // sit under white text, bright enough to read on the dusk backdrop, and
     // distinct from the cyan the map already spends on the player's routes.
     static let accent = adaptive(0x1268BE, 0x80B9FF)
-    static let positive = adaptive(0x187B56, 0x6BD6A5)
-    static let negative = adaptive(0xC63543, 0xFF8791)
-    static let caution = adaptive(0x996014, 0xF4BF72)
+    // The light values of the three status colours were darkened in the
+    // design-system audit (DS-04, DS-05): they read 4.6:1 on a bare card but
+    // fell to about 3.7:1 as text on their own 16% tint (`AEInstrument`, the
+    // next-step badge) and 4.2:1 on a destructive button's 8% fill — under
+    // the 4.5:1 body text needs. These clear 4.5:1 on their own 16% tint
+    // over both the card and the sky. Dark values are unchanged.
+    static let positive = adaptive(0x12664A, 0x6BD6A5)
+    static let negative = adaptive(0xA52836, 0xFF8791)
+    static let caution = adaptive(0x7F4F0F, 0xF4BF72)
     static let mutedText = adaptive(0x596B7D, 0xACBDD1)
 
     // Badge hues. Five call sites reached past the tokens for `.purple`,
@@ -120,6 +126,12 @@ enum AETheme {
     static let duskBottom = Color(red: 0.10, green: 0.13, blue: 0.22)
     /// The warm horizon in the icon, used as a low, wide glow.
     static let ember = Color(red: 0.95, green: 0.66, blue: 0.23)
+    /// Ember as ink — a glyph that is the only sign of a control, on a light
+    /// surface. Ember itself is a dusk colour and reads 1.8:1 on the light
+    /// card, so the sunrise button in the light Briefing toolbar was nearly
+    /// invisible (DS-02). The light value is the same hue, deep enough for
+    /// 5.4:1; dark mode keeps ember.
+    static let emberInk = adaptive(0x8F5509, 0xF2A83B)
     /// Hairline for glass edges where the OS does not draw its own.
     static let glassEdge = Color.white.opacity(0.12)
 }
@@ -321,8 +333,12 @@ extension View {
 enum Format {
     static func money(_ money: Money) -> String {
         let dollars = Double(money.cents) / 100
-        let magnitude = abs(dollars)
-        let sign = dollars < 0 ? "−" : ""
+        // The branch is chosen on the whole-dollar figure the default branch
+        // prints: chosen on the raw value, $9,999.50 printed "$10,000" one
+        // cent below "$10k". And the sign follows the printed figure: a
+        // 40-cent loss read "−$0" (DS-07).
+        let magnitude = abs(dollars.rounded())
+        let sign = dollars < 0 && magnitude > 0 ? "−" : ""
         // Thresholds sit where the *rounded* figure reaches the next unit:
         // $999,700 is "$1.0M", not "$1,000k", and $999.96M is "$1.00B".
         switch magnitude {
@@ -335,7 +351,7 @@ enum Format {
         default:
             // Grouped, so $9999 does not read as a serial number
             // (UIUX_FORENSIC_AUDIT UI-031).
-            return "\(sign)$\(grouped(Int64(magnitude.rounded())))"
+            return "\(sign)$\(grouped(Int64(magnitude)))"
         }
     }
 
@@ -353,6 +369,17 @@ enum Format {
     static func decimal(_ value: Double, places: Int) -> String {
         value.formatted(.number.precision(.fractionLength(places))
             .grouping(.automatic))
+    }
+
+    /// Exact to the cent, for small sums where `money`'s rounding would
+    /// hide the figure — a per-passenger service charge, a refit quote.
+    /// Same shape as `money`: the sign before the `$`, the digits in the
+    /// reader's locale. Hand-built as `"$" + decimal(...)`, a negative read
+    /// "$-12.00" (APP-OPS-27).
+    static func moneyExact(_ money: Money) -> String {
+        let dollars = Double(money.cents) / 100
+        let sign = money.cents < 0 ? "−" : ""
+        return "\(sign)$\(decimal(abs(dollars), places: 2))"
     }
 
     /// Thousands separators for the reader's locale.

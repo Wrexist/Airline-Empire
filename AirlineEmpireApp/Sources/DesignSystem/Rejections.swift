@@ -49,6 +49,22 @@ struct RejectionPresentation: Equatable {
         "\(title). \(inline)"
     }
 
+    /// "Title. Why." — for a control where the generic next step would be
+    /// the wrong advice. Built here rather than by the caller so it gets the
+    /// same closing full stop as `inline`: the caption used to join the two
+    /// by hand and end mid-sentence ("Not possible. Ticket price must be
+    /// positive").
+    var reason: String {
+        "\(title). \(Self.sentence(explanation))"
+    }
+
+    /// "Title. What to try." — under a small control, where the "why" only
+    /// repeats the title. Falls back to the reason when there is no advice.
+    var advice: String {
+        guard let suggestion else { return reason }
+        return "\(title). \(Self.sentence(suggestion))"
+    }
+
     /// Core writes its messages without a closing full stop ("Need $45.0M
     /// for this aircraft"); run into a suggestion, they need one.
     private static func sentence(_ text: String) -> String {
@@ -58,6 +74,22 @@ struct RejectionPresentation: Equatable {
 }
 
 enum Rejections {
+    /// What a screen shows when a command it submitted was never settled —
+    /// neither the change it waits for nor a refusal arrived. `submit`
+    /// returns nil both for "sent" and for a session that went away, and a
+    /// refusal identical to one never cleared fires no `onChange`; a sheet
+    /// waiting on either used to stay disabled, with Cancel disabled too,
+    /// until the app was force-quit (APP-OPS-06). Not a Core code: the app
+    /// raises it after a short timeout so the player can try again.
+    static let notConfirmed = CommandRejection(
+        code: "app.notConfirmed",
+        message: "That did not go through.")
+
+    /// How long a screen waits for a submitted command to show up before it
+    /// gives up and says so. Core applies a command at once, paused or
+    /// running, so a healthy round trip is far shorter than this.
+    static let confirmationTimeout: Duration = .seconds(5)
+
     /// Player-facing copy for a refusal.
     ///
     /// The Core message is used as the explanation wherever it already reads as
@@ -91,6 +123,22 @@ enum Rejections {
             return .init(title: "Too many loans",
                          explanation: rejection.message,
                          suggestion: "Clear one before opening another.")
+
+        // Cash refusals from the refit and airport-investment commands.
+        // They fell through to "Not possible" with no advice, unlike every
+        // other "not enough money" — and the refit panel shows them inline,
+        // right where the player is deciding what to spend.
+        case "aircraft.refitFunds":
+            return .init(title: "Not enough cash",
+                         explanation: rejection.message,
+                         suggestion: "Choose a smaller change, or wait for the "
+                            + "cash to build up. Finance can arrange a loan.")
+
+        case "airport.insufficientFunds":
+            return .init(title: "Not enough cash",
+                         explanation: rejection.message,
+                         suggestion: "Wait for the cash to build up, or take a "
+                            + "loan from Finance.")
 
         // MARK: Aircraft and range
 
@@ -175,11 +223,19 @@ enum Rejections {
 
         // MARK: Slots and airports
 
-        case "route.noSlots", "route.originSlots", "route.destinationSlots":
+        // The explanation is written here, not taken from Core: raising a
+        // route's frequency gets "No free slots for the added frequency",
+        // which under this title read "No free slots. No free slots for the
+        // added frequency". The advice holds for a new route and an existing
+        // one alike — "fly from a less congested airport" did not apply to a
+        // route whose airports are already fixed. (Core emits only
+        // `route.noSlots`; the per-end codes once mapped here never existed.)
+        case "route.noSlots":
             return .init(title: "No free slots",
-                         explanation: rejection.message,
-                         suggestion: "Lower the frequency, or fly from a less "
-                            + "congested airport.")
+                         explanation: "One of the airports cannot fit more "
+                            + "departures.",
+                         suggestion: "Lower the frequency, or close another "
+                            + "route that uses the same airport.")
 
         // MARK: The route itself
 
@@ -255,19 +311,28 @@ enum Rejections {
                          suggestion: "Grow the airline to reach the era that "
                             + "unlocks this class of aircraft.")
 
+        // The three below are written here rather than taken from Core,
+        // which spells it "programs"; the app says "programmes" throughout.
         case "progression.eraLocked":
             return .init(title: "Not available yet",
-                         explanation: rejection.message,
+                         explanation: "Capability programmes open in the "
+                            + "\(Vocab.era(CapabilityProgram.unlockEra)) era.",
                          suggestion: "Grow the airline to reach the next era.")
 
         case "progression.tooManyPrograms":
             return .init(title: "Too many programmes",
-                         explanation: rejection.message,
+                         explanation: "You are already running as many "
+                            + "programmes as the airline can manage at once.",
                          suggestion: "Wait for one to finish before starting "
                             + "another.")
 
-        case "progression.alreadyRunning", "progression.alreadyCompleted":
+        case "progression.alreadyRunning":
             return .init(title: "Already under way",
+                         explanation: "This programme is already running.",
+                         suggestion: nil)
+
+        case "progression.alreadyCompleted":
+            return .init(title: "Already built",
                          explanation: rejection.message,
                          suggestion: nil)
 
@@ -285,6 +350,11 @@ enum Rejections {
                          explanation: rejection.message,
                          suggestion: "The free game runs to the end of the \(freeEra) era, "
                             + "across the \(freeAirports) airports nearest your home. Pro opens the rest.")
+
+        case "app.notConfirmed":
+            return .init(title: "Did not go through",
+                         explanation: "The game did not confirm that change.",
+                         suggestion: "Check it and try again.")
 
         // MARK: Founding
 
@@ -328,5 +398,8 @@ enum Rejections {
             || tail == "notYours"
             || tail == "notYourAircraft"
             || tail == "playerOnly"
+            // "Choose an aircraft in your fleet": the refit screen only ever
+            // opens on the player's own aircraft, so this is an invariant.
+            || tail == "notOwned"
     }
 }

@@ -6,34 +6,67 @@ enum AircraftDetailSection: String, CaseIterable {
     case condition = "Condition", history = "History"
 }
 
+extension AircraftDetailSection {
+    /// The tab's short label, so all five fit one row on a phone. The five
+    /// full names came to about 390 pt against a ~343 pt card on an iPhone
+    /// SE, and the hidden scroll indicator left "History" off-screen with
+    /// nothing to say it was there (APP-OPS-08). The full name stays the
+    /// accessibility label and the test identifier — the pattern
+    /// `RouteManagementTabs` already uses.
+    var shortTitle: String {
+        switch self {
+        case .cabin: "Cabin"
+        case .upgrades: "Upgrades"
+        case .operations: "Ops"
+        case .condition: "Condition"
+        case .history: "History"
+        }
+    }
+}
+
 struct AircraftDetailTabs: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var selection: AircraftDetailSection
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 4) {
-                ForEach(AircraftDetailSection.allCases, id: \.self) { section in
-                    Button { selection = section } label: {
-                        Text(section.rawValue)
-                            .font(.caption.weight(selection == section ? .semibold : .regular))
-                            .padding(.horizontal, typeSize.isAccessibilitySize ? 16 : 8).frame(minHeight: 44)
-                            .background(selection == section ? AETheme.accent.opacity(0.2) : .clear,
-                                        in: .rect(cornerRadius: 12))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 12)
-                                    .strokeBorder(selection == section ? AETheme.accent : .clear)
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(selection == section ? .primary : AETheme.mutedText)
-                    .accessibilityAddTraits(selection == section ? .isSelected : [])
-                    .accessibilityIdentifier("ae-aircraft-tab-\(section.rawValue)")
-                }
-            }.padding(4)
+        // Five equal tabs in one row; at the largest text sizes a row that
+        // scrolls, rather than one that clips the last tab.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) { tabs(fill: true) }.padding(4)
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) { tabs(fill: false) }.padding(4)
+            }
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
         .background(AETheme.sky.opacity(0.7), in: .rect(cornerRadius: 16))
         .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(AETheme.surfaceRim.opacity(0.6)) }
+    }
+
+    @ViewBuilder
+    private func tabs(fill: Bool) -> some View {
+        ForEach(AircraftDetailSection.allCases, id: \.self) { section in
+            Button { selection = section } label: {
+                Text(section.shortTitle)
+                    .font(.caption.weight(selection == section ? .semibold : .regular))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, fill ? 4 : (typeSize.isAccessibilitySize ? 16 : 8))
+                    .frame(minHeight: 44)
+                    .frame(maxWidth: fill ? .infinity : nil)
+                    .background(selection == section ? AETheme.accent.opacity(0.2) : .clear,
+                                in: .rect(cornerRadius: 12))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(selection == section ? AETheme.accent : .clear)
+                    }
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(selection == section ? .primary : AETheme.mutedText)
+            .accessibilityLabel(section.rawValue)
+            .accessibilityInputLabels([section.shortTitle, section.rawValue])
+            .accessibilityAddTraits(selection == section ? .isSelected : [])
+            .accessibilityIdentifier("ae-aircraft-tab-\(section.rawValue)")
+        }
     }
 }
 
@@ -177,6 +210,12 @@ struct AircraftConfigurationEditor: View {
     @State private var pending: AircraftConfiguration?
     @State private var preview: AircraftConfigurationPreview?
     @State private var baseline: AircraftConfigurationPreview?
+    /// Whether the forecast is being worked out (APP-OPS-18): a nil preview
+    /// alone flashed "available when this aircraft is operational" and
+    /// "0 rotations/day" on every change while it calculated.
+    @State private var calculating = true
+    /// A refit that neither landed nor was refused within the timeout.
+    @State private var unconfirmed = false
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 10),
               count: typeSize.isAccessibilitySize ? 1 : sizeClass == .regular ? 4 : 2)
@@ -207,8 +246,23 @@ struct AircraftConfigurationEditor: View {
         .onChange(of: controller.lastRejection) { _, rejection in
             if rejection != nil { pending = nil }
         }
+        // A refit that neither lands nor is refused — the session went away,
+        // or the refusal equalled one never cleared — used to leave the
+        // editor disabled for good (APP-OPS-06).
+        .task(id: pending) {
+            guard pending != nil else { return }
+            do { try await Task.sleep(for: Rejections.confirmationTimeout) } catch { return }
+            guard pending != nil else { return }
+            pending = nil
+            unconfirmed = true
+        }
+        .onChange(of: draft) { _, _ in unconfirmed = false }
         .confirmationDialog("Apply aircraft refit?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Apply for \(exactMoney(price))") {
+                // Cleared first, so this tap's refusal always reads as a
+                // change in `lastRejection` (APP-OPS-06).
+                controller.clearRejection()
+                unconfirmed = false
                 if controller.submit(command) == nil { pending = current }
             }
             Button("Cancel", role: .cancel) { }
@@ -250,15 +304,21 @@ struct AircraftConfigurationEditor: View {
             }
         }
     }
+    /// The capsule lives inside the label: a plain button hit-tests its
+    /// label, so padding, frame and background added after it were drawn
+    /// but not tappable (APP-OPS-02).
     private var resetButton: some View {
-        Button("Reset to Default") {
+        Button {
             var next = current
             for cabin in CabinClass.allCases { next[cabin] = cabin == .economy ? spec.seats : 0 }
             draft = next; saved = false
+        } label: {
+            Text("Reset to Default")
+                .font(.caption).padding(.horizontal, 12).frame(minHeight: 44)
+                .background(AETheme.accent.opacity(0.1), in: .capsule)
+                .overlay { Capsule().strokeBorder(AETheme.surfaceRim) }
+                .contentShape(.capsule)
         }
-        .font(.caption).padding(.horizontal, 12).frame(minHeight: 44)
-        .background(AETheme.accent.opacity(0.1), in: .capsule)
-        .overlay { Capsule().strokeBorder(AETheme.surfaceRim) }
         .buttonStyle(.plain).foregroundStyle(AETheme.accent)
         .accessibilityIdentifier("ae-cabin-reset")
     }
@@ -291,7 +351,10 @@ struct AircraftConfigurationEditor: View {
     }
 
     private var commitPanel: some View {
-        AircraftPanel {
+        // Asked once per pass; the button and the note each ran Core's
+        // validator for the same answer (APP-OPS-29).
+        let blocked = controller.precheck(command)
+        return AircraftPanel {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Review your changes").font(.headline)
                 Text("One-time refit · \(exactMoney(price))").font(.subheadline).monospacedDigit()
@@ -299,12 +362,23 @@ struct AircraftConfigurationEditor: View {
                     .font(.caption).foregroundStyle(AETheme.mutedText)
                 Button { confirming = true } label: {
                     Label("Apply Configuration", systemImage: "checkmark").frame(maxWidth: .infinity, minHeight: 44)
-                }.buttonStyle(.aePrimary).disabled(pending != nil || controller.precheck(command) != nil)
+                }.buttonStyle(.aePrimary).disabled(pending != nil || blocked != nil)
                     .accessibilityIdentifier("ae-cabin-apply")
-                if let rejection = controller.precheck(command) {
+                if let rejection = blocked {
                     Text(Rejections.present(rejection).inline).font(.caption).foregroundStyle(AETheme.caution)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if unconfirmed {
+                    Text(Rejections.present(Rejections.notConfirmed).summary)
+                        .font(.caption).foregroundStyle(AETheme.caution)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Button("Discard Changes") { draft = nil; saved = false }.frame(minHeight: 44)
+                Button { draft = nil; saved = false } label: {
+                    Text("Discard Changes")
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(pending != nil)
+                .accessibilityIdentifier("ae-cabin-discard")
             }
         }
     }
@@ -332,6 +406,10 @@ struct AircraftConfigurationEditor: View {
                         Text("30-day estimate at today's demand and prices. Includes fuel, fees, crew, service, maintenance reserve and lease. Excludes company overhead and fixed airport services, future disruptions and refit cost. Fleet scheduling can change the result.")
                             .font(.caption2).foregroundStyle(AETheme.mutedText)
                     }.font(.caption).tint(AETheme.mutedText)
+                } else if calculating, aircraft.assignedRoute != nil {
+                    ProgressView("Calculating forecast…")
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     Text(aircraft.assignedRoute == nil ? "Assign a route in Operations to see a forecast for this aircraft." : "A forecast is available when this aircraft is operational.")
                         .font(.subheadline).foregroundStyle(AETheme.mutedText)
@@ -341,8 +419,11 @@ struct AircraftConfigurationEditor: View {
     }
     private var forecastSubtitle: String {
         guard let id = aircraft.assignedRoute, let route = snapshot.routes[id] else { return "Estimates based on your assigned route" }
-        let rotations = preview?.rotationsPerDay ?? 0
-        return "\(route.origin.raw) – \(route.destination.raw) · \(route.distanceKm.formatted()) km · \(rotations) \(rotations == 1 ? "rotation" : "rotations")/day"
+        let place = "\(route.origin.raw) – \(route.destination.raw) · \(route.distanceKm.formatted()) km"
+        // No preview, no rotation count: "0 rotations/day" while the figures
+        // were still being worked out read as a measured zero.
+        guard let rotations = preview?.rotationsPerDay else { return place }
+        return "\(place) · \(rotations) \(rotations == 1 ? "rotation" : "rotations")/day"
     }
     private func metric(_ title: String, _ value: String, change: String?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -362,6 +443,7 @@ struct AircraftConfigurationEditor: View {
         let id = aircraft.id
         let state = snapshot
         let content = catalog
+        calculating = true
         // Debounce sliders; only pure Core work leaves the main actor.
         do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
         let results = await Task.detached(priority: .userInitiated) {
@@ -370,6 +452,7 @@ struct AircraftConfigurationEditor: View {
         }.value
         guard !Task.isCancelled else { return }
         preview = results.0; baseline = results.1
+        calculating = false
     }
     private var experiencePanel: some View {
         let experience = AircraftPassengerExperience(aircraft: aircraft, configuration: current,
@@ -387,7 +470,8 @@ struct AircraftConfigurationEditor: View {
                         }.frame(height: 12).accessibilityHidden(true)
                     }
                     Text(experience.happiness.formatted(.percent.precision(.fractionLength(0))))
-                        .font(.title2.bold()).foregroundStyle(AETheme.positive).monospacedDigit()
+                        .font(.title2.bold()).foregroundStyle(Self.happinessTint(experience.happiness))
+                        .monospacedDigit()
                 }.accessibilityElement(children: .combine)
                 Text("Estimated from cabin comfort, service, reliability and punctuality.")
                     .font(.caption2).foregroundStyle(AETheme.mutedText)
@@ -431,7 +515,16 @@ struct AircraftConfigurationEditor: View {
         }
     }
     private func exactMoney(_ amount: Money) -> String {
-        "$\(Format.decimal(amount.asDouble, places: 2))"
+        Format.moneyExact(amount)
+    }
+
+    /// The figure's colour follows its value, on `AEMeter`'s default bands.
+    /// It was always the positive green — at 20% too, contradicting both
+    /// the number and the gradient bar beside it (APP-OPS-28).
+    static func happinessTint(_ happiness: Double) -> Color {
+        if happiness >= 0.75 { return AETheme.positive }
+        if happiness >= 0.45 { return AETheme.caution }
+        return AETheme.negative
     }
     private func icon(_ upgrade: AircraftUpgrade) -> String {
         switch upgrade { case .wifi: "wifi"; case .dining: "cup.and.saucer.fill"; case .seats: "chair.lounge.fill"; case .entertainment: "play.rectangle" }
