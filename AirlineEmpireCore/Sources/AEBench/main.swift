@@ -56,7 +56,10 @@ func measure(_ label: String, _ block: () throws -> Void) rethrows {
     let elapsed = start.duration(to: .now)
     let seconds = Double(elapsed.components.seconds)
         + Double(elapsed.components.attoseconds) / 1e18
-    print(String(format: "%-46s %8.2f s", (label as NSString).utf8String!, seconds))
+    // Pad in Swift rather than through `%s` and `utf8String`, which Swift 6.2
+    // deprecates off Apple platforms (CI's Swift 6.2 warnings leg).
+    let padded = label.count >= 46 ? label : label + String(repeating: " ", count: 46 - label.count)
+    print(padded + String(format: " %8.2f s", seconds))
 }
 
 let ticksPerDay = Int(GameCalendar.minutesPerDay / ScenarioBootstrap.standardTickMinutes)
