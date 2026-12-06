@@ -12,7 +12,7 @@ the test for each finding, are in [`docs/audit-2026-12-06/`](audit-2026-12-06/).
 | Area | Report | Findings (P1 / P2 / P3) | Result |
 |---|---|---|---|
 | Simulation and economy | `core-sim.md` | 1 / 3 / 9 | all fixed |
-| Rival airlines | `core-rivals.md` | 1 / 5 / 9 | see the rivals commit |
+| Rival airlines | `core-rivals.md` | 1 / 5 / 9 | fixed; RIV-06 (TD-035/036) left for its own balance phase |
 | Saves and session | `core-persistence.md` | 1 / 3 / 12 | fixed; CORE-06, CORE-16 partial |
 | App shell, audio, Game Center | `app-shell.md` | 0 / 4 / 7 | fixed; SHELL-07 left out on purpose |
 | Map | `app-map.md` | 1 / 6 / 13 | fixed; MAP-17 partial |
