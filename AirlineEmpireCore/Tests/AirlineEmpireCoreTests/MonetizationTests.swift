@@ -53,6 +53,55 @@ struct MonetizationTests {
         #expect(cancelled.isPro(asOf: now.addingTimeInterval(7200)) == false)
     }
 
+    // MARK: - A renewal the device cannot see yet
+
+    /// A renewing weekly plan whose date passes offline keeps the game
+    /// unlocked for a bounded time, and only that long.
+    @Test func anUnseenRenewalIsTrustedForABoundedTime() throws {
+        let expiry = Date(timeIntervalSince1970: 1_800_000_000)
+        let cached = ProEntitlement(grantedBy: .weekly, expiresAt: expiry)
+        let tolerance = ProEntitlement.unconfirmedRenewalTolerance
+
+        let assumed = try #require(ProEntitlement.assumingRenewal(
+            of: cached, asOf: expiry.addingTimeInterval(3600)))
+        #expect(assumed.isPro(asOf: expiry.addingTimeInterval(3600)))
+        #expect(assumed.expiresAt == expiry, "the verified expiry is kept for the UI")
+        #expect(assumed.isPro(asOf: expiry.addingTimeInterval(tolerance)) == false)
+        #expect(ProEntitlement.assumingRenewal(
+            of: cached, asOf: expiry.addingTimeInterval(tolerance + 1)) == nil)
+
+        // Re-applying the rule to its own result cannot extend the bound.
+        let again = ProEntitlement.assumingRenewal(of: assumed,
+                                                   asOf: expiry.addingTimeInterval(7200))
+        #expect(again?.unconfirmedRenewalUntil == assumed.unconfirmedRenewalUntil)
+    }
+
+    /// Cancelled, already failing to bill, lifetime, free, or still in date
+    /// (and so removed rather than lapsed): none of these is a renewal.
+    @Test func onlyARenewingLapsedSubscriptionIsAssumedRenewed() {
+        let expiry = Date(timeIntervalSince1970: 1_800_000_000)
+        let now = expiry.addingTimeInterval(60)
+        let refused: [ProEntitlement?] = [
+            nil, .free, .lifetime,
+            ProEntitlement(grantedBy: .weekly, expiresAt: expiry, willRenew: false),
+            ProEntitlement(grantedBy: .weekly, expiresAt: expiry, isInBillingRetry: true),
+            ProEntitlement(grantedBy: .yearly, expiresAt: now.addingTimeInterval(60)),
+            ProEntitlement(grantedBy: .yearly, expiresAt: nil),
+        ]
+        for cached in refused {
+            #expect(ProEntitlement.assumingRenewal(of: cached, asOf: now) == nil,
+                    "\(String(describing: cached))")
+        }
+    }
+
+    /// An entitlement persisted by an older build has no unconfirmed field.
+    @Test func entitlementsDecodeWithoutTheNewerField() throws {
+        let old = #"{"grantedBy":"com.airlineempire.game.pro.weekly","isInBillingRetry":false,"willRenew":true}"#
+        let decoded = try JSONDecoder().decode(ProEntitlement.self, from: Data(old.utf8))
+        #expect(decoded.grantedBy == .weekly)
+        #expect(decoded.unconfirmedRenewalUntil == nil)
+    }
+
     // MARK: - Products
 
     /// Product identifiers are immutable in App Store Connect once created.
@@ -286,6 +335,50 @@ struct MonetizationTests {
         }
     }
 
+    /// The free-trial forfeiture clause appears exactly when a free trial is
+    /// on offer, and the shared clauses are never lost around it.
+    @Test func freeTrialTermsAddTheForfeitureClause() {
+        let trial = PaywallContent.subscriptionTerms(introductory: Self.freeWeek)
+        #expect(trial.contains("forfeit"))
+        #expect(trial.hasPrefix(PaywallContent.subscriptionTerms))
+        for offer in [nil, Self.launchOffer, Self.upFront] {
+            #expect(PaywallContent.subscriptionTerms(introductory: offer)
+                == PaywallContent.subscriptionTerms)
+        }
+    }
+
+    /// A plan longer than one unit is named whole: a quarterly charge is
+    /// "every 3 months", never "per month".
+    @Test func billingPeriodsAreNamedWhole() {
+        #expect(PaywallContent.periodName(value: 1, unit: .week) == "week")
+        #expect(PaywallContent.periodName(value: 7, unit: .day) == "week")
+        #expect(PaywallContent.periodName(value: 12, unit: .month) == "year")
+        #expect(PaywallContent.periodName(value: 3, unit: .month) == "3 months")
+        #expect(PaywallContent.periodName(value: 6, unit: .month) == "6 months")
+        #expect(PaywallContent.periodName(value: 3, unit: .day) == "3 days")
+        #expect(PaywallContent.commitment(introductory: nil, standard: "$24.99",
+                                          period: "3 months")
+            == "$24.99 every 3 months. Renews automatically until you cancel.")
+        #expect(PaywallContent.callToAction(introductory: nil, standard: "$24.99",
+                                            period: "3 months", isSubscription: true)
+            == "Subscribe — $24.99 every 3 months")
+    }
+
+    /// The airport, region and radius figures in the benefit copy are typed
+    /// prose; this keeps them true to the catalogue and the free rules.
+    @Test func benefitCopyMatchesTheCatalogue() throws {
+        let catalog = try ContentCatalog.loadBundled()
+        let world = try #require(PaywallContent.benefits.first { $0.id == "world" })
+        let words = [9: "nine", 20: "twenty"]
+        #expect(world.detail.contains("All \(catalog.orderedAirportCodes.count) airports"))
+        let regions = try #require(words[WorldRegion.allCases.count],
+                                   "add the region count's word to this test")
+        #expect(world.detail.contains("\(regions) regions"))
+        let radius = try #require(words[ContentAccess.freeAirportRadius],
+                                  "add the radius's word to this test")
+        #expect(world.detail.contains("the \(radius) nearest"))
+    }
+
     /// The rejection this paywall's visual design invites, closed by a test:
     /// "Your auto-renewable subscription promotes the free trial or
     /// introductory period more clearly and conspicuously than the billed
@@ -364,31 +457,34 @@ struct MonetizationTests {
         #expect(PaywallContent.introductoryTerms(threeDaysFree) == "Free for your first 3 days")
     }
 
-    /// The call to action names a number in every state it can be in — no
-    /// bare "Continue", which is the button that gets apps rejected and
-    /// charges refunded. A free trial charges nothing today and says "free"
-    /// instead of "$0.00".
-    @Test func theCallToActionAlwaysNamesAPrice() {
-        #expect(PaywallContent.callToAction(introductory: Self.launchOffer,
-                                            standard: "$8.99",
+    /// Guideline 3.1.2(c), on the most conspicuous element: the buy button
+    /// always names the billed amount, and an introductory price never
+    /// appears in it alone. A free trial says "free", never "$0.00".
+    @Test func theCallToActionAlwaysNamesTheBilledAmount() {
+        for offer in [Self.launchOffer, Self.monthlyInstalments, Self.upFront, Self.freeWeek] {
+            let title = PaywallContent.callToAction(introductory: offer, standard: "$8.99",
+                                                    period: "week", isSubscription: true)
+            #expect(title.contains("then $8.99/week"), "\(title)")
+            #expect(title.contains("$0.00") == false, "\(title)")
+        }
+        #expect(PaywallContent.callToAction(introductory: Self.launchOffer, standard: "$8.99",
+                                            period: "week", isSubscription: true)
+            == "$0.99 first week, then $8.99/week")
+        #expect(PaywallContent.callToAction(introductory: Self.monthlyInstalments,
+                                            standard: "$8.99", period: "week",
                                             isSubscription: true)
-            .contains("$0.99"))
-        #expect(PaywallContent.callToAction(introductory: Self.upFront,
-                                            standard: "$8.99",
-                                            isSubscription: true)
-            .contains("$2.99"))
-        let trial = PaywallContent.callToAction(introductory: Self.freeWeek,
-                                                standard: "$8.99",
-                                                isSubscription: true)
-        #expect(trial.lowercased().contains("free"))
-        #expect(trial.contains("$0.00") == false)
-        #expect(PaywallContent.callToAction(introductory: nil,
-                                            standard: "$8.99",
-                                            isSubscription: true)
-            .contains("$8.99"))
-        #expect(PaywallContent.callToAction(introductory: nil,
-                                            standard: "$49.99",
-                                            isSubscription: false)
+            == "$0.99/month for 3 months, then $8.99/week")
+        #expect(PaywallContent.callToAction(introductory: Self.upFront, standard: "$8.99",
+                                            period: "week", isSubscription: true)
+            == "$2.99 for 3 months, then $8.99/week")
+        #expect(PaywallContent.callToAction(introductory: Self.freeWeek, standard: "$8.99",
+                                            period: "week", isSubscription: true)
+            == "Free first week, then $8.99/week")
+        #expect(PaywallContent.callToAction(introductory: nil, standard: "$8.99",
+                                            period: "week", isSubscription: true)
+            == "Subscribe — $8.99/week")
+        #expect(PaywallContent.callToAction(introductory: nil, standard: "$49.99",
+                                            period: "", isSubscription: false)
             .contains("$49.99"))
     }
 

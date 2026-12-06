@@ -31,7 +31,7 @@ struct PaywallSky: View {
             if reduceMotion {
                 sky(progress: 1)
             } else {
-                TimelineView(.animation) { context in
+                TimelineView(SkySchedule()) { context in
                     sky(progress: Self.progress(at: context.date))
                 }
             }
@@ -43,17 +43,17 @@ struct PaywallSky: View {
         .accessibilityLabel("Airline Empire Pro")
     }
 
-    /// A 9-second loop: 0…1 draws the arcs, then they hold and fade back.
-    /// Derived from the wall clock rather than kept as state so the animation
-    /// costs nothing to own and cannot leak a timer.
+    /// A 9-second loop: 0…1 draws the arcs, then they hold the finished
+    /// picture until the loop restarts. Derived from the wall clock rather
+    /// than kept as state so the animation costs nothing to own and cannot
+    /// leak a timer.
     private static func progress(at date: Date) -> CGFloat {
-        let period: Double = 9
         let phase = date.timeIntervalSinceReferenceDate
-            .truncatingRemainder(dividingBy: period) / period
+            .truncatingRemainder(dividingBy: SkyLoop.period) / SkyLoop.period
         // Ease the draw into the first 70% and hold for the rest, so the
         // finished picture — which is the one that sells — is what is on
         // screen most of the time.
-        let raw = min(phase / 0.7, 1)
+        let raw = min(phase / SkyLoop.drawShare, 1)
         return CGFloat(raw * raw * (3 - 2 * raw))  // smoothstep
     }
 
@@ -395,6 +395,51 @@ struct PaywallPlanCard: View {
                 .fill(Color.secondary.opacity(0.25))
                 .frame(width: 62, height: 20)
                 .accessibilityLabel("Loading price")
+        }
+    }
+}
+
+/// The sky's loop: its length, and the share of it spent drawing; the rest
+/// holds the finished picture. Outside the view, which is main-actor
+/// isolated, because the schedule reads it from a nonisolated context.
+private enum SkyLoop {
+    static let period: Double = 9
+    static let drawShare: Double = 0.7
+}
+
+/// When `PaywallSky` redraws: 30 times a second while the arcs are being
+/// drawn, then once for the held picture and not again until the loop
+/// restarts.
+///
+/// `.animation` redrew the `Canvas` at display rate — 120 Hz on ProMotion —
+/// for as long as the sheet was open, including the 30% of every loop in
+/// which nothing moves. A slow arc needs no more than 30 frames a second,
+/// and a still picture needs one.
+private struct SkySchedule: TimelineSchedule {
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        let period = SkyLoop.period
+        let drawEnd = period * SkyLoop.drawShare
+        // Low-frequency mode (Always On, a backgrounded scene) gets only the
+        // held picture, once a loop.
+        let step = mode == .lowFrequency ? period : 1.0 / 30
+        var next = startDate
+        return AnyIterator {
+            let current = next
+            let t = current.timeIntervalSinceReferenceDate
+            let loopStart = t - t.truncatingRemainder(dividingBy: period)
+            let phase = t - loopStart
+            if phase < drawEnd, step < period {
+                // The last drawing frame lands exactly on the finished picture.
+                next = Date(timeIntervalSinceReferenceDate: min(t + step, loopStart + drawEnd))
+            } else {
+                next = Date(timeIntervalSinceReferenceDate: loopStart + period)
+            }
+            // Floating-point remainders near a boundary can land a hair
+            // before it; never emit two entries closer than a frame.
+            if next.timeIntervalSinceReferenceDate - t < 1.0 / 120 {
+                next = Date(timeIntervalSinceReferenceDate: t + 1.0 / 120)
+            }
+            return current
         }
     }
 }
