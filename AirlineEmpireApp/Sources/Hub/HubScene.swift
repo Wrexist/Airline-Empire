@@ -202,7 +202,8 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
     private let camera = PerspectiveCamera()
     private let sun = DirectionalLight()
     private let post = HubPostProcess()
-    private var layers: [HubLayer: Entity] = [:]
+    /// The static scene, a root per layer (`HubSceneBuilder`).
+    private(set) var layers: [HubLayer: Entity] = [:]
     private(set) var dynamics: HubDynamics!
     private var updates: Cancellable?
     private var rig: HubCameraRig
@@ -233,14 +234,72 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
     /// flicker as the camera moves.
     private var shownAnchors: Set<String> = []
 
-    var onProjected: (([HubProjectedAnchor]) -> Void)?
+    /// The labels on screen this frame, and whether they certainly differ
+    /// from the last ones sent (a pop-up on screen rose), so the receiver
+    /// need not compare them (HUB-12).
+    var onProjected: (([HubProjectedAnchor], Bool) -> Void)?
     var onTapAircraft: ((Int) -> Void)?
     var onTapFacility: ((HubFacilityKind) -> Void)?
     /// The facility site the camera has flown to, if any.
     private(set) var siteFocus: HubFacilityKind?
     private(set) var shot: HubShot = .overview
 
-    init(layout: HubLayout, idleDrift: Bool = true) {
+    /// Builds the whole scene in one go (the tests).
+    convenience init(layout: HubLayout, idleDrift: Bool = true) {
+        self.init(unbuilt: layout, idleDrift: idleDrift)
+        var builder = makeBuilder()
+        finishScene(builder.build())
+    }
+
+    /// Builds the scene in stages, pausing between them so the main thread
+    /// can answer a tap — the loading screen's close button above all
+    /// (HUB-05). Nil if the task is cancelled first (the hub closed or
+    /// switched airport): the half-built controller is simply let go.
+    /// Nothing is in a scene or a window until the last stage, and the
+    /// frame updates and gestures start only then, so a cancelled build
+    /// leaves nothing behind and nothing runs on it.
+    static func build(layout: HubLayout, idleDrift: Bool = true) async -> HubSceneController? {
+        guard await breathe() else { return nil }
+        let scene = HubSceneController(unbuilt: layout, idleDrift: idleDrift)
+        var builder = scene.makeBuilder()
+        // Ground, terminal and buildings (in runs of pieces), the hall,
+        // the airfield, the district, the stand numbers.
+        for step in builder.steps {
+            guard await breathe() else { return nil }
+            builder.run(step)
+        }
+        // The batches become meshes a layer at a time.
+        let roots = HubSceneBuilder.roots()
+        for layer in HubLayer.allCases {
+            guard await breathe() else { return nil }
+            builder.fill(layer, into: roots)
+        }
+        // The facility yard, the vehicles and the traffic (`HubDynamics`).
+        guard await breathe() else { return nil }
+        scene.makeDynamics()
+        // Into the scene, with the light and the camera.
+        guard await breathe() else { return nil }
+        scene.finishScene(roots)
+        guard !Task.isCancelled else { return nil }
+        return scene
+    }
+
+    /// Lets the main run loop turn once (input, the close button, Core
+    /// Animation's commit), then says whether the build should go on.
+    /// `Task.yield()` alone may resume in the same drain of the main queue,
+    /// before any touch is looked at; a millisecond's sleep resumes from a
+    /// timer, after the run loop has gone round. It also wakes at once if
+    /// the task is cancelled.
+    private static func breathe() async -> Bool {
+        await Task.yield()
+        guard !Task.isCancelled else { return false }
+        try? await Task.sleep(for: .milliseconds(1))
+        return !Task.isCancelled
+    }
+
+    /// The view, camera and lighting, with no scene built yet
+    /// (`finishScene` completes it).
+    private init(unbuilt layout: HubLayout, idleDrift: Bool) {
         self.layout = layout
         self.idleDrift = idleDrift
         clearance = HubCameraClearance(layout: layout)
@@ -252,11 +311,6 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         reduceMotion = UIAccessibility.isReduceMotionEnabled
         HubMaterialTag.registerComponent()
         configureView()
-        buildScene()
-        installGestures()
-        updates = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] event in
-            MainActor.assumeIsolated { self?.tick(Float(event.deltaTime)) }
-        }
     }
 
     // MARK: Setup
@@ -293,16 +347,28 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         sun.light.intensity = palette.keyIntensity
     }
 
-    private func buildScene() {
+    private func makeBuilder() -> HubSceneBuilder {
+        HubSceneBuilder(layout: layout, materials: materials, library: models.library)
+    }
+
+    /// The moving world: the jets' stands, the facility yard, the
+    /// vehicles and the traffic. Not in the scene until `finishScene`.
+    private func makeDynamics() {
+        dynamics = HubDynamics(layout: layout, models: models, materials: materials)
+    }
+
+    /// The last stage of a build: the static layers (`HubSceneBuilder`)
+    /// go into the scene with the moving world, the light and the camera,
+    /// and the frame updates and gestures start.
+    private func finishScene(_ roots: [HubLayer: Entity]) {
         arView.scene.addAnchor(anchor)
-        var builder = HubSceneBuilder(layout: layout, materials: materials, library: models.library)
-        layers = builder.build()
+        layers = roots
         for (_, e) in layers { anchor.addChild(e) }
         // Flat things cast no shadow worth a second draw in the shadow pass.
         for layer in [HubLayer.ground, .markings, .shadows, .lamps] {
             layers[layer]?.setCastsShadows(false)
         }
-        dynamics = HubDynamics(layout: layout, models: models, materials: materials)
+        if dynamics == nil { makeDynamics() }
         // Build the additive glow program in the background; the pulse rings
         // switch to it once it exists.
         Task { [materials] in await materials.prepareAdditive() }
@@ -323,6 +389,11 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         camera.camera.far = 12_000
         anchor.addChild(camera)
         applyRig()
+
+        installGestures()
+        updates = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] event in
+            MainActor.assumeIsolated { self?.tick(Float(event.deltaTime)) }
+        }
     }
 
     // MARK: Shots
@@ -830,19 +901,44 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
     /// Where the tappable labels are on screen this frame, so a pan, pinch
     /// or twist that starts on one still moves the camera (`acceptsCameraTouch`).
     private var labelBoxes: [CGRect] = []
+    /// The placed labels (all but the pop-ups) as last laid out, and the
+    /// callout's box among them: while only pop-ups move, these stand and
+    /// the pop-ups alone are projected again.
+    private var placedLabels: [HubProjectedAnchor] = []
+    private var placedCallout: CGRect?
+    /// Pop-ups in the last list sent.
+    private var publishedPopups = 0
+    /// Times every label was placed afresh (for the tests).
+    private(set) var fullPlacements = 0
 
-    private func publishProjections() {
+    /// Projects the labels for this frame and sends them (`onProjected`).
+    /// Called every frame (`tick`); internal for the tests.
+    func publishProjections() {
         guard let onProjected else { return }
         let size = arView.bounds.size
         guard size.width > 0, size.height > 0 else { return }
-        // Nothing moved — the camera has settled, the labels are as they
-        // were — and nothing moves by itself: last frame's layout stands.
         let moving = dynamics.hasMovingAnchors
         let dirty = projectionsDirty
-        if !dirty, !moving, size == projectedSize, dynamics.anchorsRevision == projectedRevision,
-           let last = projectedRig, last.isClose(to: rig) {
+        let settled = !dirty && size == projectedSize && dynamics.anchorsRevision == projectedRevision
+            && (projectedRig?.isClose(to: rig) ?? false)
+        if settled {
+            // Nothing moved — the camera has settled, the labels are as
+            // they were — and nothing moves by itself: last frame's layout
+            // stands.
+            guard moving || publishedPopups > 0 else { return }
+            // Only the departures' pop-ups move (HUB-12): the placed labels
+            // keep last frame's places, and only the pop-ups are projected
+            // again. A pop-up on screen has risen since the last list, so
+            // the list is sent as changed, without comparing every label.
+            var visible = placedLabels
+            appendPopups(to: &visible, size: size)
+            let popups = visible.count - placedLabels.count
+            guard popups > 0 || publishedPopups > 0 else { return }
+            publishedPopups = popups
+            onProjected(visible, true)
             return
         }
+        fullPlacements += 1
         projectionsDirty = false
         projectedSize = size
         projectedRevision = dynamics.anchorsRevision
@@ -883,11 +979,10 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         placedBoxes.removeAll(keepingCapacity: true)
         labelBoxes.removeAll(keepingCapacity: true)
         var visible: [HubProjectedAnchor] = []
-        visible.reserveCapacity(orderedAnchors.count)
+        visible.reserveCapacity(orderedAnchors.count + 4)
         let forward = rig.target - rig.position
-        let popups = moving ? dynamics.popupAnchors : []
         var calloutRect: CGRect?
-        for anchor in [orderedAnchors, popups].joined() {
+        for anchor in orderedAnchors {
             switch anchor.kind {
             case .pin: guard shot == .terminal, overlays.contains(.labels) else { continue }
             case .pill: guard shot == .district, overlays.contains(.labels) else { continue }
@@ -897,7 +992,7 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
             case .facility(let tag):
                 guard shot == .overview, overlays.contains(.upgrades) || siteFocus == tag.kind else { continue }
             case .stat: guard shot == .overview, overlays.contains(.labels), siteFocus == nil else { continue }
-            case .popup: guard shot == .overview || shot == .gate else { continue }
+            case .popup: continue // not placed; projected after (`appendPopups`)
             }
             // Behind the camera.
             guard simd_dot(anchor.position - rig.position, forward) > 0,
@@ -914,9 +1009,6 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
                 labelBoxes.append(box)
                 calloutRect = box
                 point = CGPoint(x: box.midX, y: box.midY)
-            } else if case .popup = anchor.kind {
-                // A pop-up floats free, but not over the callout.
-                if let calloutRect, Self.popupBox(at: p).intersects(calloutRect) { continue }
             } else if let box = Self.labelBox(anchor.kind, at: p) {
                 let region = shownAnchors.contains(anchor.id) ? roomy : free
                 // The site being watched is the subject, framed to fill the
@@ -935,6 +1027,8 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
             }
             visible.append(HubProjectedAnchor(anchor: anchor, point: point))
         }
+        // The pop-ups are not in the set: they claim no room, so one
+        // rising into view or out of it re-places nothing.
         shownScratch.removeAll(keepingCapacity: true)
         for item in visible { shownScratch.insert(item.id) }
         if shownScratch != shownAnchors {
@@ -944,7 +1038,27 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
             // Those showing now go first: place once more next frame.
             projectionsDirty = true
         }
-        onProjected(visible)
+        placedLabels = visible
+        placedCallout = calloutRect
+        if moving { appendPopups(to: &visible, size: size) }
+        let popups = visible.count - placedLabels.count
+        publishedPopups = popups
+        // A pop-up on screen moves every frame: the list has changed.
+        onProjected(visible, popups > 0)
+    }
+
+    /// The departures' pop-ups where they are this frame, after the placed
+    /// labels: they float free, but not over the callout.
+    private func appendPopups(to visible: inout [HubProjectedAnchor], size: CGSize) {
+        guard shot == .overview || shot == .gate else { return }
+        let forward = rig.target - rig.position
+        for anchor in dynamics.popupAnchors {
+            guard simd_dot(anchor.position - rig.position, forward) > 0,
+                  let p = arView.project(anchor.position),
+                  p.x > -40, p.y > -40, p.x < size.width + 40, p.y < size.height + 40 else { continue }
+            if let placedCallout, Self.popupBox(at: p).intersects(placedCallout) { continue }
+            visible.append(HubProjectedAnchor(anchor: anchor, point: p))
+        }
     }
 
     /// Where a label is drawn, in view points: above its anchor on its

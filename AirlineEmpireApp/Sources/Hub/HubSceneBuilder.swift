@@ -274,42 +274,102 @@ struct HubSceneBuilder {
         batches[layer, default: [:]][key] = batch
     }
 
-    /// Builds every layer. Returns one entity per layer, named by the layer.
+    /// Builds every layer in one go. Returns one entity per layer, named by
+    /// the layer. The same steps as a staged build (`steps`, `run`, `fill`),
+    /// in the same order, so the two make the same scene.
     mutating func build() -> [HubLayer: Entity] {
-        ground()
-        for piece in layout.pieces { place(piece) }
-        streetCorners()
-        for piece in layout.interior.pieces { placeInterior(piece) }
-        placeAuthoredInterior()
-        hallExtras()
-        runwayMarkings()
-        standMarkings()
-        airfieldLights()
-        apronMasts()
-        standEquipment()
-        districtExtras()
-        kerbTrucks()
-        windsocks()
-        perimeterFence()
-        standNumbers()
+        for step in steps { run(step) }
+        let roots = Self.roots()
+        for layer in HubLayer.allCases { fill(layer, into: roots) }
+        return roots
+    }
 
+    /// One piece of the static build, small enough that the hub can pause
+    /// between two of them and let a tap through (HUB-05).
+    enum Step: Equatable {
+        case ground
+        /// A run of `layout.pieces`: the terminal, piers, buildings, roads.
+        case pieces(Range<Int>)
+        case streets
+        case interior
+        /// Runway and stand markings, airfield lights, masts, stand kit.
+        case airfield
+        /// The district's extras, kerbside trucks, windsocks, the fence.
+        case district
+        /// The stand numbers' text.
+        case labels
+    }
+
+    /// The layout's pieces go in runs of this many per step.
+    static let piecesPerStep = 48
+
+    /// Every step of the build, in the order `build` always ran them.
+    var steps: [Step] {
+        var list: [Step] = [.ground]
+        let count = layout.pieces.count
+        for start in stride(from: 0, to: count, by: Self.piecesPerStep) {
+            list.append(.pieces(start..<min(count, start + Self.piecesPerStep)))
+        }
+        list += [.streets, .interior, .airfield, .district, .labels]
+        return list
+    }
+
+    /// Runs one step: geometry goes into the batches and extras, nothing
+    /// into a scene yet.
+    mutating func run(_ step: Step) {
+        switch step {
+        case .ground:
+            ground()
+        case .pieces(let range):
+            for piece in layout.pieces[range] { place(piece) }
+        case .streets:
+            streetCorners()
+        case .interior:
+            for piece in layout.interior.pieces { placeInterior(piece) }
+            placeAuthoredInterior()
+            hallExtras()
+        case .airfield:
+            runwayMarkings()
+            standMarkings()
+            airfieldLights()
+            apronMasts()
+            standEquipment()
+        case .district:
+            districtExtras()
+            kerbTrucks()
+            windsocks()
+            perimeterFence()
+        case .labels:
+            standNumbers()
+        }
+    }
+
+    /// One empty root per layer, named by the layer; the interior starts
+    /// hidden (the terminal cutaway shows it).
+    static func roots() -> [HubLayer: Entity] {
         var roots: [HubLayer: Entity] = [:]
         for layer in HubLayer.allCases {
             let root = Entity()
             root.name = layer.rawValue
             roots[layer] = root
         }
-        for (layer, byMaterial) in batches {
-            for (key, batch) in byMaterial {
-                guard let mesh = batch.resource(name: "\(layer.rawValue)") else { continue }
-                let model = ModelEntity(mesh: mesh, materials: [materials[key]])
-                model.components.set(HubMaterialTag(key: key))
-                roots[layer]?.addChild(model)
-            }
-        }
-        for (layer, entity) in extras { roots[layer]?.addChild(entity) }
         roots[.interior]?.isEnabled = false
         return roots
+    }
+
+    /// Turns one layer's batches into meshes and puts them, then its
+    /// separate entities, under the layer's root. The layer's CPU batches
+    /// are let go once they are meshes.
+    mutating func fill(_ layer: HubLayer, into roots: [HubLayer: Entity]) {
+        guard let root = roots[layer] else { return }
+        for (key, batch) in batches[layer] ?? [:] {
+            guard let mesh = batch.resource(name: "\(layer.rawValue)") else { continue }
+            let model = ModelEntity(mesh: mesh, materials: [materials[key]])
+            model.components.set(HubMaterialTag(key: key))
+            root.addChild(model)
+        }
+        batches[layer] = nil
+        for (owner, entity) in extras where owner == layer { root.addChild(entity) }
     }
 
     /// Tiles the authored glass concourse module along a pier.

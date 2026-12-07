@@ -8,6 +8,7 @@ import AirlineEmpireCore
 //   swift run -c release ae-demand competition [--pairs …] [--types …] [--incumbents 0,1,2,3]
 //   swift run -c release ae-demand airframe    [--routes HAM:LHR:KT95:PA184,…]
 //   swift run -c release ae-demand estimator   [--pairs …] [--types …]   (no simulation)
+//   swift run -c release ae-demand completion  [--pairs …] [--types …] [--rotations N] [--months 6]
 //
 // Every mode holds origin, destination, fare (the market reference), day,
 // seed and world constant, varies exactly one thing, flies the result
@@ -410,10 +411,13 @@ case "competition":
 case "airframe":
     // Phase 5 / 10. The AE-043 comparison: for each pair, every airframe
     // named, flown and estimated, so the ORDERING can be compared.
+    // `--rotations N` flies every airframe at N (production opens at two);
+    // the estimate's rotations are `--estimate-rotations`, as everywhere.
+    let flownAt = option("--rotations").flatMap { $0 == "max" ? nil : Int($0) }
     var out: [Measurement] = []
     for (origin, destination) in pairs {
         for type in types {
-            if let m = fly(origin, destination, type: type, roundTrips: nil, incumbents: 0) {
+            if let m = fly(origin, destination, type: type, roundTrips: flownAt, incumbents: 0) {
                 out.append(m)
             }
         }
@@ -653,6 +657,41 @@ case "verify":
         }
     }
 
+case "completion":
+    // TD-035 (docs/RIVAL_ESTIMATOR_2026-12.md): the flights the ledger
+    // booked against the flights `ScheduleRealisation` expects, per day,
+    // over `--months` (six or more averages the check cycle). Each pair ×
+    // type at its maximum rotations, or at `--rotations N`.
+    let fixed = option("--rotations").flatMap { $0 == "max" ? nil : Int($0) }
+    print("pair,km,type,rotations,scheduledPerDay,flownPerDay,cancelledPerDay,"
+          + "modelPerDay,modelPerFlyingDay,modelAvailability,ledgerCompletion,modelCompletion")
+    var flownTotal = 0.0, modelTotal = 0.0, scheduledTotal = 0.0, absError = 0.0, rows = 0
+    for (origin, destination) in pairs {
+        for type in types {
+            guard let spec = catalog.aircraftType(type),
+                  let m = fly(origin, destination, type: type, roundTrips: fixed, incumbents: 0)
+            else { continue }
+            let operation = ScheduleRealisation.expectedOperation(
+                distanceKm: m.distanceKm, spec: spec, rotationsPerDay: m.roundTrips,
+                ops: catalog.tuning.ops, fleet: catalog.tuning.fleet)
+            let scheduled = Double(m.roundTrips * 2)
+            let flown = Double(m.flown.flights) / m.flown.days
+            flownTotal += flown; modelTotal += operation.flightsPerDay
+            scheduledTotal += scheduled; rows += 1
+            absError += abs(flown - operation.flightsPerDay) / scheduled
+            print(["\(origin)-\(destination)", "\(m.distanceKm)", "\(type)", "\(m.roundTrips)",
+                   f(scheduled, 2), f(flown, 3), f(Double(m.flown.cancelled) / m.flown.days, 3),
+                   f(operation.flightsPerDay, 3), f(operation.flightsPerFlyingDay, 3),
+                   f(operation.availability, 4), f(flown / scheduled, 4),
+                   f(operation.flightsPerDay / scheduled, 4)].joined(separator: ","))
+        }
+    }
+    if rows > 0 {
+        print("# aggregate ledger completion \(f(flownTotal / scheduledTotal, 4)) · model "
+              + "\(f(modelTotal / scheduledTotal, 4)) · mean |error| "
+              + "\(f(absError / Double(rows) * 100, 2)) points over \(rows) rows")
+    }
+
 default:
-    print("modes: capacity | frequency | competition | airframe | estimator | verify")
+    print("modes: capacity | frequency | competition | airframe | estimator | verify | completion")
 }

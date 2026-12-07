@@ -59,8 +59,12 @@ extension HubShot {
 final class HubAnchorStore {
     private(set) var items: [HubProjectedAnchor] = []
 
-    func set(_ value: [HubProjectedAnchor]) {
-        guard value != items else { return }
+    /// `changed` is the scene saying the list differs from the last one
+    /// (a pop-up on screen has risen since): the comparison, which would
+    /// walk every label before reaching the pop-ups at the end, is skipped
+    /// (HUB-12). Otherwise an unchanged list leaves the overlay alone.
+    func set(_ value: [HubProjectedAnchor], changed: Bool = false) {
+        guard changed || value != items else { return }
         items = value
     }
 }
@@ -308,13 +312,31 @@ final class HubScreenModel {
 
     private var groundServices = 0
 
-    init(airport: AirportCode, spec: AirportSpec, facilities: AirportFacilities, uiTest: Bool) {
+    /// Builds the scene in one go (the tests).
+    convenience init(airport: AirportCode, spec: AirportSpec, facilities: AirportFacilities, uiTest: Bool) {
+        let layout = HubLayout.make(airport: spec, facilities: facilities)
+        self.init(airport: airport, layout: layout, scene: HubSceneController(layout: layout, idleDrift: !uiTest),
+                  groundServices: facilities.groundServices)
+    }
+
+    /// Builds the scene in stages that let a tap through between them
+    /// (`HubSceneController.build`, HUB-05). Nil if the task is cancelled
+    /// first: the hub closed, or switched airport, while it was built.
+    static func build(airport: AirportCode, spec: AirportSpec, facilities: AirportFacilities,
+                      uiTest: Bool) async -> HubScreenModel? {
+        let layout = HubLayout.make(airport: spec, facilities: facilities)
+        guard let scene = await HubSceneController.build(layout: layout, idleDrift: !uiTest) else { return nil }
+        return HubScreenModel(airport: airport, layout: layout, scene: scene,
+                              groundServices: facilities.groundServices)
+    }
+
+    private init(airport: AirportCode, layout: HubLayout, scene: HubSceneController, groundServices: Int) {
         self.airport = airport
-        self.layout = HubLayout.make(airport: spec, facilities: facilities)
-        self.scene = HubSceneController(layout: layout, idleDrift: !uiTest)
-        self.groundServices = facilities.groundServices
-        scene.onProjected = { [weak self] anchors in
-            self?.anchors.set(anchors)
+        self.layout = layout
+        self.scene = scene
+        self.groundServices = groundServices
+        scene.onProjected = { [weak self] anchors, changed in
+            self?.anchors.set(anchors, changed: changed)
         }
         scene.onTapAircraft = { [weak self] index in
             self?.setFocus(index)

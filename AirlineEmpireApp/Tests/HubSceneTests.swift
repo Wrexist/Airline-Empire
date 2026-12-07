@@ -1,4 +1,6 @@
 import XCTest
+import RealityKit
+import simd
 import AirlineEmpireCore
 @testable import AirlineEmpire
 
@@ -63,6 +65,99 @@ final class HubSceneTests: XCTestCase {
         XCTAssertFalse(scene.hasInterior, "the hall was built before anyone looked inside")
         scene.show(.terminal, focus: snapshot.focusStand, animated: false)
         XCTAssertTrue(scene.hasInterior)
+    }
+
+    // MARK: HUB-05 the staged build makes the same scene, and stops when cancelled
+
+    func testStagedBuildMakesTheSameSceneAsTheOneGoBuild() async throws {
+        guard #available(iOS 18.0, *) else { throw XCTSkip("The hub needs iOS 18") }
+        let catalog = try ContentCatalog.loadBundled()
+        let spec = try XCTUnwrap(catalog.airport("ARN"))
+        let layout = HubLayout.make(airport: spec)
+        let whole = HubSceneController(layout: layout, idleDrift: false)
+        let staged = await HubSceneController.build(layout: layout, idleDrift: false)
+        let scene = try XCTUnwrap(staged, "an uncancelled build finishes")
+        XCTAssertEqual(scene.layers.count, HubLayer.allCases.count)
+        for layer in HubLayer.allCases {
+            let a = try XCTUnwrap(whole.layers[layer]), b = try XCTUnwrap(scene.layers[layer])
+            XCTAssertEqual(a.name, b.name)
+            XCTAssertEqual(a.isEnabled, b.isEnabled, layer.rawValue)
+            XCTAssertEqual(a.children.count, b.children.count, layer.rawValue)
+            let ba = a.visualBounds(relativeTo: nil), bb = b.visualBounds(relativeTo: nil)
+            XCTAssertEqual(ba.isEmpty, bb.isEmpty, layer.rawValue)
+            if !ba.isEmpty, !bb.isEmpty {
+                XCTAssertLessThan(simd_distance(ba.min, bb.min), 0.01, layer.rawValue)
+                XCTAssertLessThan(simd_distance(ba.max, bb.max), 0.01, layer.rawValue)
+            }
+        }
+        XCTAssertEqual(whole.dynamics.root.children.count, scene.dynamics.root.children.count)
+        XCTAssertNotNil(scene.layers[.ground]?.parent, "the layers are in the scene once built")
+    }
+
+    func testCancelledBuildReturnsNoScene() async throws {
+        guard #available(iOS 18.0, *) else { throw XCTSkip("The hub needs iOS 18") }
+        let catalog = try ContentCatalog.loadBundled()
+        let layout = HubLayout.make(airport: try XCTUnwrap(catalog.airport("ARN")))
+        // Cancelled before its first stage runs: the hub closed at once.
+        let task = Task { @MainActor in await HubSceneController.build(layout: layout, idleDrift: false) }
+        task.cancel()
+        let scene = await task.value
+        XCTAssertNil(scene)
+    }
+
+    // MARK: HUB-12 a rising pop-up re-places no other label
+
+    func testRisingPopupDoesNotPlaceTheLabelsAgain() throws {
+        guard #available(iOS 18.0, *) else { throw XCTSkip("The hub needs iOS 18") }
+        let catalog = try ContentCatalog.loadBundled()
+        let spec = try XCTUnwrap(catalog.airport("ARN"))
+        let state = ScenarioBootstrap.newGame(scenario: "founder", worldSeed: 42, startYear: 2030)
+        let layout = HubLayout.make(airport: spec)
+        let scene = HubSceneController(layout: layout, idleDrift: false)
+        scene.arView.frame = CGRect(x: 0, y: 0, width: 1_080, height: 810)
+        let snapshot = try XCTUnwrap(state.hubSnapshot(airport: "ARN", catalog: catalog, layout: layout))
+        scene.apply(snapshot, focus: snapshot.focusStand, groundServices: 0,
+                    terminalLoad: snapshot.kpis.terminalLoad)
+        scene.show(.overview, focus: snapshot.focusStand, animated: false)
+        var sent: [(items: [HubProjectedAnchor], changed: Bool)] = []
+        scene.onProjected = { items, changed in sent.append((items, changed)) }
+        // Placed, then placed once more for the labels now showing; then
+        // nothing moves.
+        for _ in 0..<10 {
+            let before = scene.fullPlacements
+            scene.publishProjections()
+            if scene.fullPlacements == before { break }
+        }
+        let placements = scene.fullPlacements
+        scene.publishProjections()
+        XCTAssertEqual(scene.fullPlacements, placements, "a still scene is not placed again")
+
+        let centre = SIMD3<Float>(Float(layout.bounds.center.x), 0, Float(layout.bounds.center.z))
+        scene.dynamics.launchPopup(at: centre, title: "180 pax", detail: "+$42,000")
+        XCTAssertTrue(scene.dynamics.hasMovingAnchors)
+        sent.removeAll()
+        for _ in 0..<60 {
+            scene.dynamics.update(1.0 / 60)
+            scene.publishProjections()
+        }
+        XCTAssertEqual(scene.fullPlacements, placements, "a rising pop-up re-placed every label")
+        // A list with a pop-up in it is sent as changed: the store skips
+        // comparing every label.
+        for list in sent where list.items.contains(where: { $0.anchor.id.hasPrefix("popup") }) {
+            XCTAssertTrue(list.changed)
+        }
+    }
+
+    func testAnchorStoreSkipsTheComparisonOnlyWhenToldOfAChange() throws {
+        guard #available(iOS 18.0, *) else { throw XCTSkip("The hub needs iOS 18") }
+        let store = HubAnchorStore()
+        let item = HubProjectedAnchor(anchor: HubAnchor(id: "a", position: .zero, kind: .callout), point: .zero)
+        store.set([item])
+        XCTAssertEqual(store.items, [item])
+        store.set([])
+        XCTAssertTrue(store.items.isEmpty)
+        store.set([item], changed: true)
+        XCTAssertEqual(store.items, [item])
     }
 
     // MARK: HUB-10 the first real layout is framed again

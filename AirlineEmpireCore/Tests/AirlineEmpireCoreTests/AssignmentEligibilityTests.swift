@@ -143,6 +143,77 @@ struct AssignmentEligibilityTests {
         #expect(candidate.note == nil)
     }
 
+    @Test("An aircraft parked out of reach of a route it could fly says where it is parked")
+    func parkedOutOfReachIsItsOwnBlocker() throws {
+        // CORESIM-01's case: a turboprop delivered at ARN, a route in Iberia
+        // well inside its range, and neither end within a ferry of ARN.
+        let (catalog, engine, airline) = try FleetFixtures.catalogAndEngine()
+        #expect(engine.applyNow(LeaseAircraftCommand(lessee: airline, type: "NA70",
+                                                     termMonths: 12)) == .applied)
+        #expect(engine.applyNow(OpenRouteCommand(airline: airline, origin: "MAD",
+                                                 destination: "BCN", dailyRoundTrips: 2,
+                                                 ticketPrice: .dollars(90))) == .applied)
+        let aircraft = try #require(engine.state.fleet(of: airline).first)
+        let route = try #require(engine.state.routes(of: airline).first)
+        let spec = try #require(catalog.aircraftType("NA70"))
+        try #require(aircraft.location == "ARN")
+        try #require(route.distanceKm <= spec.rangeKm, "precondition: the route itself is in range")
+
+        let candidate = engine.state.candidate(aircraft: aircraft, route: route,
+                                               catalog: catalog)
+        let nearer = try #require([catalog.distanceKm("ARN", "MAD"),
+                                   catalog.distanceKm("ARN", "BCN")].compactMap { $0 }.min())
+        #expect(candidate.blocker == .parkedOutOfReach(at: "ARN", nearerEndKm: nearer,
+                                                       rangeKm: spec.rangeKm))
+        #expect(candidate.note == nil)
+        // Model and validator agree on this pairing, which the mixed-world
+        // fixture never builds: every aeroplane there stands at home.
+        #expect(AssignAircraftToRouteCommand(airline: airline, route: route.id,
+                                             aircraftID: aircraft.id)
+            .validate(state: engine.state, catalog: catalog)?.code
+            == "route.unreachableFromLocation")
+    }
+
+    @Test("A route too long to fly reports range, even when the aircraft is also parked far away")
+    func rangeOutranksParking() throws {
+        // Range is checked first by both the model and the validator: a
+        // longer-range type is the fix, and moving this one would not help.
+        let (catalog, engine, airline) = try FleetFixtures.catalogAndEngine()
+        #expect(engine.applyNow(LeaseAircraftCommand(lessee: airline, type: "NA70",
+                                                     termMonths: 12)) == .applied)
+        let spec = try #require(catalog.aircraftType("NA70"))
+        // A pair away from ARN, longer than the turboprop's range, with
+        // neither end within a ferry of ARN either.
+        let codes = catalog.orderedAirportCodes.filter { $0 != "ARN" }
+        var pair: (AirportCode, AirportCode)?
+        search: for a in codes {
+            guard let fromHomeA = catalog.distanceKm("ARN", a), fromHomeA > spec.rangeKm
+            else { continue }
+            for b in codes where b != a {
+                guard let fromHomeB = catalog.distanceKm("ARN", b), fromHomeB > spec.rangeKm,
+                      let length = catalog.distanceKm(a, b), length > spec.rangeKm
+                else { continue }
+                if engine.applyNow(OpenRouteCommand(airline: airline, origin: a,
+                                                    destination: b, dailyRoundTrips: 1,
+                                                    ticketPrice: .dollars(400))) == .applied {
+                    pair = (a, b)
+                    break search
+                }
+            }
+        }
+        try #require(pair != nil, "the catalog has no such pair")
+        let aircraft = try #require(engine.state.fleet(of: airline).first)
+        let route = try #require(engine.state.routes(of: airline).first)
+
+        let candidate = engine.state.candidate(aircraft: aircraft, route: route,
+                                               catalog: catalog)
+        #expect(candidate.blocker == .beyondRange(rangeKm: spec.rangeKm,
+                                                  distanceKm: route.distanceKm))
+        #expect(AssignAircraftToRouteCommand(airline: airline, route: route.id,
+                                             aircraftID: aircraft.id)
+            .validate(state: engine.state, catalog: catalog)?.code == "route.beyondRange")
+    }
+
     /// A long-haul pairing range alone would wave through: a type and a
     /// destination inside its range and both runways, where one round trip
     /// is still longer than the standard operating day. Searched for rather
