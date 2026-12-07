@@ -1412,6 +1412,15 @@ class AEUITestCase: XCTestCase {
                   revealMenuControl(field, "the seed field") else { return false }
             field.tap()
             field.typeText(seed)
+            // A starved simulator can drop a keystroke ("2039" read back as
+            // "203", PR #61). Clear and type once more before judging: the
+            // assertion is about the seed the game uses, not the keyboard.
+            if field.value as? String != seed {
+                let typed = (field.value as? String)?.count ?? 0
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue,
+                                      count: typed + 2))
+                field.typeText(seed)
+            }
             XCTAssertEqual(field.value as? String, seed, "The campaign must use the requested seed")
             guard revealMenuControl(disclosure, "the expanded World seed control") else { return false }
             disclosure.tap()
