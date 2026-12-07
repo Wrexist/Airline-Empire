@@ -29,9 +29,12 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 40
     env:
-      # The toolchain ios-testflight.yml archives with ("Select Xcode 26.6"),
-      # so captures show what ships; the simulator runtime stays pinned below.
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      # Stays on 26.2 while the other lanes moved to 26.6 (the release
+      # toolchain). Under 26.6 with the pinned 26.2 runtime the iPad capture
+      # lost its simulated GPU twice in a row (SimMetalHost aborted on
+      # "excessive GPU errors" and took the app with it, PR #57); the
+      # RealityKit hub is the only lane that drives Metal this hard.
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     steps:
       # Before anything that shells out through xcrun: when the image drops
       # the pinned Xcode, say so instead of failing on "path not found".
