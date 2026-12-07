@@ -154,7 +154,10 @@ final class StoreKitPurchaseTests: XCTestCase {
         try await buy(.weekly, with: entitlements)
         XCTAssertTrue(entitlements.isPro)
         try store.expireSubscription(productIdentifier: ProProduct.weekly.rawValue)
-        for _ in 0..<50 {
+        // The local StoreKit session applies the expiry asynchronously. Five
+        // seconds was not always enough on a loaded CI runner (main 19f8cc4,
+        // #61 532a2ef and 1764aa7 all saw Pro still on), so allow thirty.
+        for _ in 0..<300 {
             await entitlements.refreshEntitlement()
             if !entitlements.isPro { break }
             try await Task.sleep(for: .milliseconds(100))

@@ -1320,12 +1320,21 @@ class AEUITestCase: XCTestCase {
     /// bare static text, and callers poll rather than binding to whichever
     /// rung happened to be empty at first evaluation.
     func tabButton(_ title: String) -> XCUIElement? {
+        // While a tab switch animates, the bar can report the same button
+        // twice. An unqualified query then fails "multiple matching
+        // elements" (PR #60), and `firstMatch` can pick the copy that is not
+        // hittable, so the tab never "settles" (PR #61). Prefer the copy a
+        // finger could actually reach.
+        let barMatches = app.tabBars.buttons.matching(NSPredicate(
+            format: "label == %@ OR identifier == %@", title, title))
+        if barMatches.count > 1,
+           let reachable = barMatches.allElementsBoundByIndex.first(where: {
+               $0.exists && $0.isHittable
+           }) {
+            return reachable
+        }
         let candidates = [
-            // `firstMatch`, like the shapes below: while a tab switch animates
-            // the bar can briefly report the same button twice, and an
-            // unqualified query then fails "multiple matching elements"
-            // instead of tapping (economy shard, PR #60).
-            app.tabBars.buttons[title].firstMatch,
+            barMatches.firstMatch,
             app.buttons[title].firstMatch,
             app.cells.containing(.staticText, identifier: title).firstMatch,
             app.staticTexts[title].firstMatch,
@@ -1414,8 +1423,24 @@ class AEUITestCase: XCTestCase {
             let field = app.textFields["Seed number"]
             guard require(field, "the expanded seed field", timeout: 8),
                   revealMenuControl(field, "the seed field") else { return false }
-            field.tap()
+            // The tap can land before the field takes focus on a busy
+            // runner, and typeText then fails outright ("Neither element nor
+            // any descendant has keyboard focus", PR #62). Tap until it has
+            // focus, a few times at most.
+            for _ in 0..<3 {
+                field.tap()
+                if Self.hasKeyboardFocus(field, timeout: 3) { break }
+            }
             field.typeText(seed)
+            // A starved simulator can drop a keystroke ("2039" read back as
+            // "203", PR #61). Clear and type once more before judging: the
+            // assertion is about the seed the game uses, not the keyboard.
+            if field.value as? String != seed {
+                let typed = (field.value as? String)?.count ?? 0
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue,
+                                      count: typed + 2))
+                field.typeText(seed)
+            }
             XCTAssertEqual(field.value as? String, seed, "The campaign must use the requested seed")
             guard revealMenuControl(disclosure, "the expanded World seed control") else { return false }
             disclosure.tap()
@@ -1452,6 +1477,13 @@ class AEUITestCase: XCTestCase {
         capture(Self.logPrefix + "MISSING-the shell after founding")
         XCTFail("No Home control (tab bar, button, sidebar cell or text) appeared after founding. Screenshot attached.")
         return false
+    }
+
+    /// Whether `element` holds keyboard focus within `timeout` seconds.
+    static func hasKeyboardFocus(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        let expectation = XCTNSPredicateExpectation(predicate: focused, object: element)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 
     /// Switch to a tab by its title.
