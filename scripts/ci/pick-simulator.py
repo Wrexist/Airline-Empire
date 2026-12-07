@@ -33,14 +33,34 @@ def main():
     which.add_argument('--name', help='exact device (type) name')
     which.add_argument('--match', help='regular expression on the device (type) name')
     parser.add_argument('--avoid', help='prefer names that do NOT match this expression')
+    parser.add_argument('--fallback', help='regular expression to use when --name/--match finds '
+                        'nothing the runtime supports (a newer image may drop an older device '
+                        'type from a newer runtime: iPhone 17 Pro is not offered on iOS 27.1)')
     parser.add_argument('--status-bar', action='store_true',
                         help='override the status bar for captures (9:41, full battery)')
     args = parser.parse_args()
 
     suffix = 'iOS-' + args.runtime.replace('.', '-')
 
+    patterns = [(args.name, args.match)]
+    if args.fallback:
+        patterns.append((None, args.fallback))
+    udid = None
+    for exact, expression in patterns:
+        udid = pick(args, suffix, exact, expression)
+        if udid:
+            break
+    if not udid:
+        subprocess.run(['xcrun', 'simctl', 'list', 'devicetypes'])
+        raise SystemExit(f'No simulator matching {args.name or args.match!r}'
+                         f'{" or " + repr(args.fallback) if args.fallback else ""} exists or '
+                         f'could be created on iOS {args.runtime}.')
+    finish(args, udid)
+
+
+def pick(args, suffix, exact, expression):
     def wanted(name):
-        return name == args.name if args.name else re.search(args.match, name) is not None
+        return name == exact if exact else re.search(expression, name) is not None
 
     def preference(name):
         # Names that avoid the expression first, then the highest name — the
@@ -75,10 +95,12 @@ def main():
                 break
             print(f"Could not create {device_type['name']}: {made.stderr.strip()}", file=sys.stderr)
         if not udid:
-            subprocess.run(['xcrun', 'simctl', 'list', 'devicetypes'])
-            raise SystemExit(f'No simulator matching {args.name or args.match!r} exists or could be '
-                             f'created on iOS {args.runtime}.')
+            print(f"Nothing matching {exact or expression!r} is supported on iOS {args.runtime}.",
+                  file=sys.stderr)
+    return udid
 
+
+def finish(args, udid):
     # `boot` fails on a device that is already booted; `bootstatus -b` is the
     # real check, and waits for the first boot to finish before XCTest asks
     # for an app launch.

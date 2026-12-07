@@ -70,7 +70,7 @@ jobs:
           CAPTURE_DEVICE: ${{ matrix.device }}
         run: |
           if [ "$CAPTURE_DEVICE" = iphone ]; then
-            python3 scripts/ci/pick-simulator.py --runtime "$SIM_RUNTIME" --name 'iPhone 17 Pro Max' --status-bar
+            python3 scripts/ci/pick-simulator.py --runtime "$SIM_RUNTIME" --name 'iPhone 17 Pro Max' --fallback '^iPhone [0-9]+ Pro Max$' --status-bar
           else
             python3 scripts/ci/pick-simulator.py --runtime "$SIM_RUNTIME" --match '^iPad Pro 13-inch' --status-bar
           fi

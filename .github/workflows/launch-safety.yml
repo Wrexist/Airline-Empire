@@ -89,7 +89,7 @@ jobs:
           xcrun simctl list runtimes
           # A named phone rather than the first one listed, so the device
           # does not change with the image's list; created if missing.
-          python3 scripts/ci/pick-simulator.py --runtime "$SIM_RUNTIME" --name 'iPhone 17 Pro'
+          python3 scripts/ci/pick-simulator.py --runtime "$SIM_RUNTIME" --name 'iPhone 17 Pro' --fallback '^iPhone [0-9]+ Pro$'
       - name: App save safety and real StoreKit tests
         working-directory: AirlineEmpireApp
         run: |
