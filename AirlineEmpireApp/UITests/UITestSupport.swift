@@ -1320,12 +1320,21 @@ class AEUITestCase: XCTestCase {
     /// bare static text, and callers poll rather than binding to whichever
     /// rung happened to be empty at first evaluation.
     func tabButton(_ title: String) -> XCUIElement? {
+        // While a tab switch animates, the bar can report the same button
+        // twice. An unqualified query then fails "multiple matching
+        // elements" (PR #60), and `firstMatch` can pick the copy that is not
+        // hittable, so the tab never "settles" (PR #61). Prefer the copy a
+        // finger could actually reach.
+        let barMatches = app.tabBars.buttons.matching(NSPredicate(
+            format: "label == %@ OR identifier == %@", title, title))
+        if barMatches.count > 1,
+           let reachable = barMatches.allElementsBoundByIndex.first(where: {
+               $0.exists && $0.isHittable
+           }) {
+            return reachable
+        }
         let candidates = [
-            // `firstMatch`, like the shapes below: while a tab switch animates
-            // the bar can briefly report the same button twice, and an
-            // unqualified query then fails "multiple matching elements"
-            // instead of tapping (economy shard, PR #60).
-            app.tabBars.buttons[title].firstMatch,
+            barMatches.firstMatch,
             app.buttons[title].firstMatch,
             app.cells.containing(.staticText, identifier: title).firstMatch,
             app.staticTexts[title].firstMatch,
