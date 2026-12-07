@@ -83,9 +83,15 @@ def pick(args, suffix, exact, expression):
             raise SystemExit(f'The iOS {args.runtime} simulator runtime is not on this runner image.')
         runtime = runtimes[0]
         supported = {t['identifier'] for t in runtime.get('supportedDeviceTypes', [])}
-        types = [t for t in simctl('devicetypes')['devicetypes']
-                 if wanted(t['name']) and (not supported or t['identifier'] in supported)]
-        for device_type in sorted(types, key=lambda t: preference(t['name']), reverse=True):
+        # The runtime's own `supportedDeviceTypes` list is tried first but not
+        # trusted to be complete: on the xcode-27 image it left out every
+        # iPhone Pro on iOS 27.1, so filtering by it found nothing at all.
+        # `simctl create` is the real test, and says why when it refuses.
+        types = [t for t in simctl('devicetypes')['devicetypes'] if wanted(t['name'])]
+        print(f"Runtime {runtime['identifier']}: {len(supported)} listed device types; "
+              f"candidates {[t['name'] for t in types]}", file=sys.stderr)
+        for device_type in sorted(types, key=lambda t: (t['identifier'] in supported,
+                                                        preference(t['name'])), reverse=True):
             made = subprocess.run(['xcrun', 'simctl', 'create', device_type['name'],
                                    device_type['identifier'], runtime['identifier']],
                                   capture_output=True, text=True)
