@@ -9,6 +9,7 @@ Ten audits, 166 findings, no P0. Record: [GAME_AUDIT_2026-12-06.md](../docs/GAME
 - [x] Owner decisions on MON-10 (keep) and SHELL-07 (adopt) — delegated, recorded in DECISIONS.md D-018.
 - [ ] Owner: device checks listed at the end of the record (offline renewal, hub memory graph, XS/11 frame time, AirPods on the menu, map VoiceOver).
 - [ ] Re-capture store screenshots after merge if the light-mode colour change is wanted in the listing.
+- [ ] Hub view review, iPad lane: the simulator's Metal host (SimMetalHost) aborts on "excessive GPU errors" in about half the runs since late November (PRs #57-#58), taking the app with it. Try a lower render scale or no bloom for simulator captures only, or move the iPad capture to an iPad 11-inch.
 
 ## Whole-game audit and iPhone Duo - 18 October 2026
 
