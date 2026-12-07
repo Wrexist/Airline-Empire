@@ -470,15 +470,23 @@ struct ServiceDemandTests {
             state: state, catalog: catalog, tuning: catalog.tuning.ai)
         let scored = try #require(candidates.first { $0.score != nil })
         let destinationSpec = try #require(catalog.airport(scored.destination))
+        let incumbents = state.routes.values.filter {
+            $0.sameMarket(origin: "HAM", destination: scored.destination)
+        }.sorted { $0.id.raw < $1.id.raw }
+        let rivalReputation = airline.reputation.demandMultiplier(
+            tuning: catalog.tuning.reputation)
+        // The rival prices the frequency its airframe would settle at
+        // (TD-036, docs/RIVAL_ESTIMATOR_2026-12.md) — through the same
+        // estimator, which is what this test pins.
+        let settled = CompetitorAISystem.settledRotations(
+            origin: origin, destination: destinationSpec, distanceKm: scored.distanceKm,
+            spec: spec, fareRatio: profile.priceFactor, reputationMultiplier: rivalReputation,
+            incumbents: incumbents, state: state, catalog: catalog, tuning: catalog.tuning.ai)
         let rebuilt = CompetitorAISystem.airframeDayEstimate(
             origin: origin, destination: destinationSpec, distanceKm: scored.distanceKm,
             spec: spec, fareRatio: profile.priceFactor, serviceTier: airline.serviceTier,
-            reputationMultiplier: airline.reputation.demandMultiplier(
-                tuning: catalog.tuning.reputation),
-            incumbents: state.routes.values.filter {
-                $0.sameMarket(origin: "HAM", destination: scored.destination)
-            }.sorted { $0.id.raw < $1.id.raw },
-            state: state, catalog: catalog).value
+            reputationMultiplier: rivalReputation, incumbents: incumbents,
+            rotationsPerDay: settled, state: state, catalog: catalog).value
         #expect(scored.score == rebuilt,
                 "the rival's market score is no longer the shared estimator's value")
     }

@@ -105,12 +105,19 @@ struct NextMovesTests {
     /// NEXTMOVES-03: curated advice stays deterministic and prices the
     /// actual starter schedule. Munich–Paris no longer covers its aircraft
     /// at two daily round trips; Istanbul replaces it.
+    ///
+    /// RIV-06 (2026-12): with the estimate pricing the flights that fly
+    /// (TD-035), Barcelona–Paris and Munich–London stop reading as paying.
+    /// The ledger agrees: flown for a year at two round trips on their best
+    /// airframe they keep −$26k and −$24k a month after it, where the old
+    /// estimate said +$15k and +$13k (`ae-demand capacity --rotations 2
+    /// --estimate-rotations 2 --months 12`). Cairo, which pays, replaces them.
     @Test func theCuratedStartsAdviceMatchesTheStarterSchedule() throws {
         let expected: [AirportCode: [AirportCode]] = [
             "ARN": ["LHR", "CDG"],
-            "BCN": ["LHR", "CDG"],
+            "BCN": ["LHR", "CAI"],
             "SIN": ["CGK", "BKK"],   // Kuala Lumpur, the one trap, replaced
-            "MUC": ["LHR", "IST"],
+            "MUC": ["IST", "CAI"],
         ]
         for (home, markets) in expected.sorted(by: { $0.key.raw < $1.key.raw }) {
             let (engine, catalog, _) = try Self.founded(home: home)

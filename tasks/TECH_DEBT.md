@@ -492,6 +492,14 @@ player is the only carrier on a large pair; the Home headline
 `rivalEnteredYourMarket` firing in a plain campaign without the player
 picking the fight. NOT VALIDATED.
 
+**RIV-06 (2026-12): not the estimator either.** With TD-035 and TD-036
+fixed, the rivals still never enter a Stockholm or Barcelona pair in 70
+two-year campaigns (Munich still gets Istanbul–Munich on day 33 in every
+seed). From Barcelona every rival base that could reach it has it outside
+the sixteen-airport horizon, and inside it would still lose to that base's
+best market by 5–11% (docs/RIVAL_ESTIMATOR_2026-12.md §5). Still open, still
+the horizon-and-geography question below.
+
 **AE-041 (2026-09-03): the economy half measured, and it is not the
 economy.** Stockholm is reached only by the profit basis at a horizon
 of 24, and that configuration loses Munich and Singapore for five
@@ -908,6 +916,19 @@ those two stop sharing a runner with the other 467.
 ---
 
 ## TD-035 — The estimator assumes every scheduled rotation flies; 4–23% do not
+**Status:** RESOLVED (2026-12, RIV-06, docs/RIVAL_ESTIMATOR_2026-12.md) —
+`airframeDayValue` prices the flights that will fly: `ScheduleRealisation`
+walks one airframe's day through the scheduler's and flight system's own
+rules (disruption, cancellation stranding the return leg, 15-minute tick
+drift, the 240-minute expiry) and scales by the days not spent in checks.
+No new constants. Over 77 route-airframe combinations flown for a year it
+lands within 0.5 point of the ledger's completion (87.7% ledger vs 88.2%
+model at maximum rotations). Finding: the loss on packed days is tick drift,
+not slack — with disruption off, FRA–LHR on a KT95 at five rotations still
+flies 8 of 10 legs, because each back-to-back leg boards on the tick its
+airframe frees and leaves a tick later. The scheduler is unchanged; the
+estimate now prices what it does.
+
 
 **Symptom.** MEASURED (AE-044, docs/AE044_AIRFRAME_VALUE_AUDIT.md §8; 70
 route-and-airframe combinations flown for a month each through
@@ -955,6 +976,19 @@ re-run (`ae-demand capacity`, `frequency`, `airframe`) plus the rival scan,
 because it lowers every estimate and lowers tight schedules most.
 
 ## TD-036 — The estimate prices the airframe's maximum rotations; the game opens routes at two
+**Status:** RESOLVED (2026-12, RIV-06, docs/RIVAL_ESTIMATOR_2026-12.md) —
+the middle option. The rival prices a candidate at the frequency its airframe
+would settle at under `manageRoutes`' load rule
+(`CompetitorAISystem.settledRotations`: open at `initialRoundTrips`, add a
+trip while expected load > `expandLoadFactor`, stop at the airframe's
+maximum). Next Moves already priced two round trips (`airframeResult`).
+Pricing `initialRoundTrips` outright was measured too and not shipped: it
+re-ranked every market toward long pairs and removed the game's only
+world-initiated entries (Istanbul–Munich, 10 of 70 campaigns → 0). On the
+AE-044 markets over a year, the rival's opening operation is now priced
+within 3.3% mean absolute revenue error (was 70.8% priced at maximum), and
+ordering agreement is 11/13 (was 5/13).
+
 
 **Symptom.** MEASURED (AE-044, docs/AE044_AIRFRAME_VALUE_AUDIT.md §6).
 `airframeDayValue` defaults to `roundTripsPerAircraftPerDay` — 3 to 5 on the

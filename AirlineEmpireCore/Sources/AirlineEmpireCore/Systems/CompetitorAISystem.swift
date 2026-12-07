@@ -440,24 +440,71 @@ public struct CompetitorAISystem: SimulationSystem {
             // it, and since AE-044 that question is answered by the demand
             // engine's own allocation for this airframe at this frequency
             // rather than by the pool figure (TD-033).
+            //
+            // Priced at the frequency this airframe would settle at
+            // (TD-036), not at its maximum. The maximum described a day a
+            // thin market never reaches — the load rule stops adding trips
+            // once the seats outrun the passengers — and so over-priced
+            // exactly the markets that disappoint. Pricing the opening two
+            // trips outright was measured too: it re-ranked every market
+            // toward long pairs and removed the only rival entries into the
+            // player's markets (docs/RIVAL_ESTIMATOR_2026-12.md §4).
+            let reputation = airline.reputation.demandMultiplier(tuning: catalog.tuning.reputation)
+            let settled = settledRotations(
+                origin: originSpec, destination: destinationSpec, distanceKm: distance,
+                spec: spec, fareRatio: profile.priceFactor,
+                reputationMultiplier: reputation, incumbents: incumbents,
+                state: state, catalog: catalog, tuning: tuning)
             let score = airframeDayEstimate(
                 origin: originSpec, destination: destinationSpec, distanceKm: distance,
                 spec: spec, fareRatio: profile.priceFactor,
                 serviceTier: airline.serviceTier,
-                reputationMultiplier: airline.reputation.demandMultiplier(
-                    tuning: catalog.tuning.reputation),
-                incumbents: incumbents, state: state, catalog: catalog, basis: basis).value
+                reputationMultiplier: reputation,
+                incumbents: incumbents, rotationsPerDay: settled,
+                state: state, catalog: catalog, basis: basis).value
             guard score > 0 else { out.append(candidate(.unprofitable(score))); continue }
             out.append(candidate(.scored(score)))
         }
         return out
     }
 
+    /// The round trips one airframe of `spec` would fly on a market once
+    /// `manageRoutes` has had its way: opened at `initialRoundTrips`, then
+    /// raised a trip a decision while the load it flies stays above
+    /// `expandLoadFactor`, up to what the airframe can rotate. The load is
+    /// the demand engine's for that frequency over the seats the flights
+    /// that will fly put on sale (`ScheduleRealisation`), which is what
+    /// `recentLoadFactor` reads back from the ledger.
+    public static func settledRotations(
+        origin: AirportSpec, destination: AirportSpec, distanceKm: Int,
+        spec: AircraftTypeSpec, fareRatio: Double, reputationMultiplier: Double,
+        incumbents: [Route], state: GameState, catalog: ContentCatalog,
+        tuning: AITuning) -> Int {
+        let maximum = FlightSchedulingSystem.roundTripsPerAircraftPerDay(
+            distanceKm: distanceKm, spec: spec, ops: catalog.tuning.ops)
+        var rotations = min(tuning.initialRoundTrips, maximum)
+        while rotations > 0, rotations < maximum {
+            let demand = DemandSystem.serviceDemand(
+                origin: origin.code, destination: destination.code, spec: spec,
+                roundTripsPerDay: rotations, fareRatio: fareRatio,
+                reputationMultiplier: reputationMultiplier, incumbents: incumbents,
+                state: state, catalog: catalog)
+            let seats = ScheduleRealisation.expectedOperation(
+                distanceKm: distanceKm, spec: spec, rotationsPerDay: rotations,
+                ops: catalog.tuning.ops, fleet: catalog.tuning.fleet).flightsPerFlyingDay
+                * Double(spec.seats)
+            guard seats > 0, demand.capturedPerDay / seats > tuning.expandLoadFactor else { break }
+            rotations += 1
+        }
+        return rotations
+    }
+
     /// What a candidate market is ranked by.
     public enum RankingBasis: Sendable {
         /// The revenue one airframe day sells on the market: the passengers
         /// the demand engine leaves an entrant, capped by the airframe's
-        /// seats over the rotations the scheduler's day allows, at the
+        /// seats over the flights that will fly at the frequency it would
+        /// settle at (`settledRotations`, `ScheduleRealisation`), at the
         /// archetype's fare. Shipped.
         case revenue
         /// The same, less the fuel, fees, crew, maintenance and service the
@@ -482,8 +529,9 @@ public struct CompetitorAISystem: SimulationSystem {
     /// What one airframe of `spec` would sell on a market per day, in
     /// dollars — and, on the `.profit` basis, what it would keep after the
     /// fuel, fees, crew, maintenance and service the flight system posts
-    /// per flight (`FlightOpsSystem`) — for as many rotations as the
-    /// scheduler's own day allows.
+    /// per flight (`FlightOpsSystem`) — for `rotationsPerDay` round trips
+    /// (the scheduler's own maximum when nil), of which only as many as
+    /// will actually fly are priced (`ScheduleRealisation`, TD-035).
     ///
     /// AE-039 measured that ranking by passengers alone made every hub
     /// chase its shortest large pairs first — a 370 km pair with 2,000
@@ -503,12 +551,22 @@ public struct CompetitorAISystem: SimulationSystem {
         let rotations = rotationsPerDay ?? FlightSchedulingSystem.roundTripsPerAircraftPerDay(
             distanceKm: distanceKm, spec: spec, ops: ops)
         guard rotations > 0 else { return 0 }
-        let flights = Double(rotations * 2)
+        // The flights that will fly, not the ones that will be scheduled
+        // (TD-035): `rotations × 2` over-read every flight-scaled line and
+        // the seat cap by 3% on a loose day and 20% on a packed one, which
+        // read as a bias toward small airframes (their shorter turnarounds
+        // pack the day tighter). Priced per flying day, then scaled by the
+        // days the airframe is not in a check — a day in the hangar
+        // carries nobody, so the seat cap applies to a flying day.
+        let operation = ScheduleRealisation.expectedOperation(
+            distanceKm: distanceKm, spec: spec, rotationsPerDay: rotations,
+            ops: ops, fleet: catalog.tuning.fleet)
+        let flights = operation.flightsPerFlyingDay
         let carried = min(passengersPerDay, flights * Double(spec.seats))
         let fare = DemandSystem.referenceFare(distanceKm: distanceKm,
                                              tuning: catalog.tuning.demand) * fareRatio
         let revenue = carried * fare
-        guard basis == .profit else { return revenue }
+        guard basis == .profit else { return revenue * operation.availability }
 
         let blockHours = Double(FlightSchedulingSystem.flightMinutes(
             distanceKm: distanceKm, cruiseSpeedKmh: spec.cruiseSpeedKmh,
@@ -530,7 +588,8 @@ public struct CompetitorAISystem: SimulationSystem {
             type: spec, ageYears: 0, blockHoursPerDay: flights * blockHours,
             fleet: catalog.tuning.fleet, ops: ops)
         let service = carried * catalog.tuning.reputation.serviceCostPerPax(serviceTier).asDouble
-        return revenue - fuel - movementFees - passengerFees - crew - maintenance - service
+        return (revenue - fuel - movementFees - passengerFees - crew - maintenance - service)
+            * operation.availability
     }
 
     /// One airframe's value on one market, with the passengers derived from
