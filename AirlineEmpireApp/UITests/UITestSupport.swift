@@ -1321,7 +1321,11 @@ class AEUITestCase: XCTestCase {
     /// rung happened to be empty at first evaluation.
     func tabButton(_ title: String) -> XCUIElement? {
         let candidates = [
-            app.tabBars.buttons[title],
+            // `firstMatch`, like the shapes below: while a tab switch animates
+            // the bar can briefly report the same button twice, and an
+            // unqualified query then fails "multiple matching elements"
+            // instead of tapping (economy shard, PR #60).
+            app.tabBars.buttons[title].firstMatch,
             app.buttons[title].firstMatch,
             app.cells.containing(.staticText, identifier: title).firstMatch,
             app.staticTexts[title].firstMatch,
