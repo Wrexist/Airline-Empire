@@ -101,29 +101,39 @@ struct HubScreen: View {
 
     /// Builds the hub after the spinner is on screen: the authored models
     /// are read asynchronously into the app-wide cache (instant on a later
-    /// visit), then the scene is put together in one go.
+    /// visit), then the scene is put together in stages that let the main
+    /// thread breathe between them, so the loading screen's close button
+    /// answers during the build (HUB-05).
     private func build(_ key: BuildKey) async {
         guard model == nil, controller.snapshot != nil, controller.catalog?.airport(code) != nil else { return }
         building = key
         defer { if building == key { building = nil } }
         await HubModelCache.shared.preload()
-        // A frame or two for the spinner before the build takes the main
-        // thread; the spinner itself keeps turning (Core Animation).
+        // A frame or two for the spinner before the build starts.
         try? await Task.sleep(for: .milliseconds(50))
         guard !Task.isCancelled, model == nil else { return }
-        make()
+        await make()
     }
 
-    private func make() {
+    private func make() async {
         guard let state = controller.snapshot, let catalog = controller.catalog,
               let spec = catalog.airport(code) else { return }
-        // The main-thread part of opening the hub, measurable in Instruments
-        // and by an `XCTOSSignpostMetric` ("HubBuild" in "Hub").
+        let hub = code
+        // Opening the hub, measurable in Instruments and by an
+        // `XCTOSSignpostMetric` ("HubBuild" in "Hub"). Now staged, the
+        // interval spans the pauses between stages too.
         let signposter = OSSignposter(subsystem: "com.airlineempire.hub", category: "Hub")
         let interval = signposter.beginInterval("HubBuild")
         defer { signposter.endInterval("HubBuild", interval) }
-        let facilities = state.playerAirline?.airportFacilities?[code] ?? AirportFacilities()
-        let made = HubScreenModel(airport: code, spec: spec, facilities: facilities, uiTest: Self.isUITest)
+        let facilities = state.playerAirline?.airportFacilities?[hub] ?? AirportFacilities()
+        // Nil if the hub closed or switched airport while it was built: the
+        // half-built scene was never in a window and is let go here.
+        guard let made = await HubScreenModel.build(airport: hub, spec: spec, facilities: facilities,
+                                                    uiTest: Self.isUITest),
+              !Task.isCancelled, model == nil, code == hub else { return }
+        // The game may have moved on while the scene was built: the first
+        // read is of the latest state.
+        guard let latest = controller.snapshot, let latestCatalog = controller.catalog else { return }
         // The inspector opens beside the scene where there is room for it;
         // in a phone-sized window it waits to be asked for (tap a jet or its
         // callout). The window, not the device: iPhone Duo's inner display
@@ -136,7 +146,7 @@ struct HubScreen: View {
         // observed instead (`requestedHub`); these capture only what they use.
         // Upgrades from the hub are the Airport Services screen's command,
         // with the one facility moved up a level.
-        let game = controller, hub = code
+        let game = controller
         made.requestUpgrade = { [weak game] kind, level in
             guard let game, let player = game.snapshot?.playerAirline else {
                 return CommandRejection(code: "airport.unavailable", message: "Start an airline first.")
@@ -148,8 +158,8 @@ struct HubScreen: View {
         }
         made.onCue = { [feedback] cue in feedback.play(cue) }
         model = made
-        made.refresh(state: state, catalog: catalog)
-        updateSoundscape(state)
+        made.refresh(state: latest, catalog: latestCatalog)
+        updateSoundscape(latest)
         if let shot = Self.launchShot { made.select(shot) }
         if ProcessInfo.processInfo.arguments.contains("-AEUITestHubNight") { made.setLighting(.night) }
     }
