@@ -602,10 +602,16 @@ final class HubDynamics {
             let over = Self.f(stand.nose) - fwd * (m.length / 2 + 2) + [0, m.axisY + m.radius * 2, 0]
             let fare = snapshot.insights.routes.first { $0.routeID == occupant.routeID }?.fareCents ?? 0
             let revenue = fare > 0 ? "+" + Format.money(Money(cents: fare * Int64(flight.passengers))) : nil
-            popupSerial += 1
-            popups.append((popupSerial, over, "\(flight.passengers) pax", revenue, time))
+            launchPopup(at: over, title: "\(flight.passengers) pax", detail: revenue)
         }
         lastStages = stages
+    }
+
+    /// Sends a figure floating up from `position` for 3.4 s (a departure's
+    /// passengers and takings).
+    func launchPopup(at position: SIMD3<Float>, title: String, detail: String?) {
+        popupSerial += 1
+        popups.append((popupSerial, position, title, detail, time))
     }
 
     private func place(_ e: Entity, at stand: HubStand, occupant: HubStandOccupant) {

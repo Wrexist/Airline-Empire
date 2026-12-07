@@ -466,6 +466,11 @@ struct MapFrame {
     /// middle of the canvas, chosen by the rule the label memory's replay
     /// uses (`MapProjector.projectNearestCopy`), so the two always agree on
     /// which copy a name belongs to.
+    ///
+    /// Only a placement reads it — a replay frame re-projects the label
+    /// memory instead — so `placeAirportLabels` hands it over as a closure
+    /// and the dictionary and array below are built on the rare frame that
+    /// places, not on all thirty a second (MAP-17).
     private var labelAnchors: [(MapModel.MapAirport, CGPoint)] {
         guard worldOffsets.count > 1 else { return geometry.airports }
         let middle = projector.size.width / 2
@@ -502,7 +507,7 @@ struct MapFrame {
 
     private func drawAirports(_ context: inout GraphicsContext) {
         // One pass over the flights, shared by every marker below.
-        let movements = airportMovements
+        let movements = airportMovements()
         let routeHealth: [AirportCode: (total: Int, weak: Int)] =
             overlay == .profitability ? playerRouteHealth() : [:]
         for (airport, point) in geometry.airports {
@@ -530,8 +535,9 @@ struct MapFrame {
             // rather than as a slowly growing circle. `elapsed` freezes with
             // the pause button and is zero under Reduce Motion, so a still
             // map is a still map — the same rule the selection breath obeys.
-            if let movement = movements[airport.code], movement > 0.02,
-               elapsed > 0 {
+            // The buffer holds raw sums; a busy hub reads as fully busy.
+            let movement = min(1, movements[airport.code] ?? 0)
+            if movement > 0.02, elapsed > 0 {
                 let phase = (elapsed / 1.6).truncatingRemainder(dividingBy: 1)
                 let ring = radius + 3 + CGFloat(phase) * 11
                 strokeCircle(&context, at: point, radius: ring,
@@ -676,22 +682,27 @@ struct MapFrame {
     /// The windows are fractions of a leg rather than minutes so that a
     /// forty-minute hop and a transatlantic both read as busy for a
     /// comparable slice of themselves.
-    private var airportMovements: [AirportCode: Double] {
-        var result: [AirportCode: Double] = [:]
+    ///
+    /// The values are raw sums; the reader clamps to 1. It moves with
+    /// `gameMinutes`, so it cannot be cached per tick, but the dictionary is
+    /// the cache's buffer, emptied and refilled in place rather than
+    /// allocated (with a clamped copy on top) every frame (MAP-17).
+    private func airportMovements() -> [AirportCode: Double] {
         let window = 0.07
-        for flight in model.flights where flight.airborne {
-            guard flight.flightMinutes > 0 else { continue }
-            let progress = min(1, flight.progress
-                               + gameMinutes / Double(flight.flightMinutes))
-            if progress < window {
-                let weight = 1 - progress / window
-                result[flight.origin, default: 0] += weight
-            } else if progress > 1 - window {
-                let weight = (progress - (1 - window)) / window
-                result[flight.destination, default: 0] += weight
+        return cache.refillMovementBuffer { result in
+            for flight in model.flights where flight.airborne {
+                guard flight.flightMinutes > 0 else { continue }
+                let progress = min(1, flight.progress
+                                   + gameMinutes / Double(flight.flightMinutes))
+                if progress < window {
+                    let weight = 1 - progress / window
+                    result[flight.origin, default: 0] += weight
+                } else if progress > 1 - window {
+                    let weight = (progress - (1 - window)) / window
+                    result[flight.destination, default: 0] += weight
+                }
             }
         }
-        return result.mapValues { min(1, $0) }
     }
 
     /// The heat behind an airport for the current overlay, or nil when this
@@ -997,7 +1008,7 @@ struct MapFrame {
         let metrics = cache.textMetrics
         let scale = labelScale
         let result = cache.airportLabels(
-            airports: labelAnchors, byCode: airportsByCode,
+            airports: { labelAnchors }, byCode: airportsByCode,
             projector: projector, policy: policy, selected: selectedCode,
             revision: revision, settle: settle,
             limit: policy.level == .world ? 10 : 32,
