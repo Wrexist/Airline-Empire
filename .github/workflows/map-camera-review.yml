@@ -26,12 +26,21 @@ jobs:
       fail-fast: false
       matrix:
         device: ${{ inputs.rotation_only && fromJSON('["ipad"]') || fromJSON('["iphone", "ipad"]') }}
-    runs-on: macos-26
+    # The xcode-27 image is the one with Xcode 27.1 (docs/IPHONE_DUO.md).
+    runs-on: xcode-27
     timeout-minutes: 35
     env:
-      # The toolchain ios-testflight.yml archives with ("Select Xcode 26.6"),
-      # so captures show what ships; the simulator runtime stays pinned below.
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      # The toolchain ios-testflight.yml archives with ("Select Xcode 27.1"),
+      # so captures show what ships.
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      # The iOS 27.1 runtime, matching the toolchain: the runtime the Duo
+      # lane proved this image carries (docs/IPHONE_DUO.md), where 26.2 is not
+      # promised on a preview image. 26.2 was pinned to step around faults of
+      # two later 26.x runtimes — 26.5's Core Audio RPC abort at iPad launch
+      # (34518221954) and 26.4's StoreKit SKInternalError 3 — not for 26.2
+      # itself. Should 27.1 repeat the abort, go back to macos-26, Xcode 26.6
+      # and 26.2 here. The helper creates the device if the image did not.
+      SIM_RUNTIME: '27.1'
     steps:
       # Before anything that shells out through xcrun: when the image drops
       # the pinned Xcode, say so instead of failing on "path not found".
@@ -60,20 +69,11 @@ jobs:
         env:
           CAPTURE_DEVICE: ${{ matrix.device }}
         run: |
-          python3 - <<'PY'
-          import json, os, subprocess
-          devices = json.loads(subprocess.check_output(['xcrun', 'simctl', 'list', 'devices', 'available', '--json']))['devices']
-          matches = [d for runtime, ds in devices.items() if runtime.endswith('iOS-26-2') for d in ds
-                     if d.get('isAvailable') and ((os.environ['CAPTURE_DEVICE'] == 'iphone' and d['name'] == 'iPhone 17 Pro Max')
-                     or (os.environ['CAPTURE_DEVICE'] == 'ipad' and 'iPad Pro' in d['name'] and '13-inch' in d['name']))]
-          if not matches: raise SystemExit('Required native display is not installed')
-          d = matches[0]
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as f: f.write('id=' + d['udid'] + '\n')
-          print(d['name'], d['udid'])
-          subprocess.run(['xcrun', 'simctl', 'boot', d['udid']], check=True)
-          subprocess.run(['xcrun', 'simctl', 'bootstatus', d['udid'], '-b'], check=True)
-          subprocess.run(['xcrun', 'simctl', 'status_bar', d['udid'], 'override', '--time', '9:41', '--dataNetwork', 'wifi', '--wifiMode', 'active', '--wifiBars', '3', '--batteryState', 'charged', '--batteryLevel', '100'], check=True)
-          PY
+          if [ "$CAPTURE_DEVICE" = iphone ]; then
+            python3 scripts/ci/pick-simulator.py --runtime "$SIM_RUNTIME" --name 'iPhone 17 Pro Max' --status-bar
+          else
+            python3 scripts/ci/pick-simulator.py --runtime "$SIM_RUNTIME" --match '^iPad Pro 13-inch' --status-bar
+          fi
       - name: Verify native camera geometry and gestures
         working-directory: AirlineEmpireApp
         run: |

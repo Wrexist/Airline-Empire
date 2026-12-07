@@ -6,7 +6,7 @@ Ten audits, 166 findings, no P0. Record: [GAME_AUDIT_2026-12-06.md](../docs/GAME
 
 - [x] Audit every area; fix every P1/P2 and almost every P3 (partials listed in the record).
 - [x] Fix the red `Launch safety` on main (CI-01 StoreKit flake) and the CI gaps (CI-02..13).
-- [ ] Owner: decide on "Switch to Lifetime" in Settings (MON-10) and on SHELL-07 (iOS 18 adaptive iPad tabs).
+- [x] Owner decisions on MON-10 (keep) and SHELL-07 (adopt) — delegated, recorded in DECISIONS.md D-018.
 - [ ] Owner: device checks listed at the end of the record (offline renewal, hub memory graph, XS/11 frame time, AirPods on the menu, map VoiceOver).
 - [ ] Re-capture store screenshots after merge if the light-mode colour change is wanted in the listing.
 
@@ -19,7 +19,10 @@ The complete, ranked list of what to fix and build is [GAME_AUDIT_2026-10-18.md]
 - [x] Audit §2–§6 fixes (all P2 and most P3) — PR #53. Not done: rival estimator TD-035/036 (needs its own measured balance phase).
 - [ ] Wave 2 features: long-haul multi-day rotations + dedicated pier (Phase D), transfer centre + connecting passengers (Phase E), offline catch-up + hub moments + TD-027/TD-034, the 18 missing hub models.
 - [x] iPhone Duo: app compiles with Xcode 27.1 / iOS 27.1 SDK; hub and shell survive folds; Duo CI lane green on the Duo simulator (iOS 27.1) — PR #52.
-- [ ] iPhone Duo: manual fold test, release with `xcode=27.1`, Duo store screenshots (required April 2027).
+- [x] Release toolchain moved to Xcode 27.1 on `xcode-27` (branch `claude/xcode-27-ipad-shell`): `ios-testflight.yml` defaults to 27.1 and always runs the Duo lane; CI phone and iPad jobs, launch safety, store screenshots, launch clips, map camera and release performance build with 27.1 on the iOS 27.1 runtime. Hub review stays on Xcode 26.2. `xcode: 26.6` is the fallback on `macos-26`.
+- [x] SHELL-07 (same branch): iPad on iOS 18+ uses one sidebar-adaptable `TabView`, airline name in the sidebar header; iPhone, Duo and iOS 17 unchanged.
+- [ ] CI on macOS: dispatch `ci.yml` with `suite=full ipad=true duo=true` (27.1 is the default) and `launch-safety.yml`; confirm the compile, the iPad shell journey in the adaptable tab view, StoreKit on the 27.1 runtime and the Duo lane. Then `store-screenshots.yml` for the re-shot iPad set.
+- [ ] iPhone Duo: manual fold test, Duo store screenshots (required April 2027), then the release (27.1 is now the default toolchain; the owner uploads).
 
 ## Release 1.2.1 - 14 October 2026
 

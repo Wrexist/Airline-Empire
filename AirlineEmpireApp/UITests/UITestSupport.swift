@@ -1319,6 +1319,13 @@ class AEUITestCase: XCTestCase {
     /// a static text), so the ladder now walks tab bar → button → cell →
     /// bare static text, and callers poll rather than binding to whichever
     /// rung happened to be empty at first evaluation.
+    ///
+    /// From iOS 18 the iPad shell is one sidebar-adaptable `TabView`
+    /// (SHELL-07). Its floating tab bar at the top is not a `tabBars`
+    /// element: the tabs are a group of plain buttons named by their title,
+    /// which the second rung finds; with the sidebar out they are the cells
+    /// of the third rung, as before. `openTab` reads `isSelected` from
+    /// whichever it got.
     func tabButton(_ title: String) -> XCUIElement? {
         let candidates = [
             app.tabBars.buttons[title],
