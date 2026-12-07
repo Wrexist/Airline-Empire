@@ -12,6 +12,13 @@ import Foundation
 /// Results land on each route as today's bookable demand; the flight-ops
 /// boarding step consumes it. Demand is conserved: a passenger booked on
 /// one route is never double-counted elsewhere.
+///
+/// The pool split's spill term (reserved in D-010) is `connectingSpill`, in
+/// `ConnectingDemand.swift`: what the split leaves unserved between two of
+/// an airline's spokes connects through its hub. It runs as its own system
+/// after the scheduler, because connection quality is read from the day's
+/// timetable; this split clears yesterday's connections as it resets each
+/// route.
 public struct DemandSystem: SimulationSystem {
     public let id = "demand"
     public let cadence = Cadence.daily
@@ -92,6 +99,9 @@ public struct DemandSystem: SimulationSystem {
             // The day's bookings are made at today's fare, and are sold at
             // it (`Route.fareToday`) whatever the fare becomes later today.
             route.fareToday = route.ticketPrice
+            // Today's connections are booked on top of this after the
+            // scheduler (`ConnectingDemandSystem`); yesterday's go now.
+            if route.connectionsToday != nil { route.connectionsToday = nil }
             if route.origin == from {
                 route.demandOutboundToday = pax
                 route.remainingOutboundToday = pax
@@ -231,9 +241,10 @@ public struct DemandSystem: SimulationSystem {
             : route.stats.completionRate * 0.5 + route.stats.punctuality * 0.5
         // The trips the route can actually fly, not the frequency it asks
         // for: an unflyable frequency bought schedule quality for nothing.
+        // A fraction on long haul flown less than daily.
         return offerQualityTerms(
             spec: spec,
-            roundTripsPerDay: FlightSchedulingSystem.flyableRoundTrips(
+            tripsPerDay: FlightSchedulingSystem.flyableTripsPerDay(
                 route: route, state: state, catalog: catalog),
             operationsScore: operationsScore,
             reputationMultiplier: reputation, tuning: catalog.tuning.demand,
@@ -251,7 +262,19 @@ public struct DemandSystem: SimulationSystem {
                                          operationsScore: Double,
                                          reputationMultiplier: Double,
                                          tuning: DemandTuning, comfortOverride: Double? = nil) -> OfferQualityTerms {
-        let trips = Double(min(roundTripsPerDay, tuning.scheduleQualityTripCap))
+        offerQualityTerms(spec: spec, tripsPerDay: Double(roundTripsPerDay),
+                          operationsScore: operationsScore,
+                          reputationMultiplier: reputationMultiplier,
+                          tuning: tuning, comfortOverride: comfortOverride)
+    }
+
+    /// The same at a fraction of a round trip a day — long haul flown less
+    /// than daily (`FlightSchedulingSystem.flyableTripsPerDay`).
+    public static func offerQualityTerms(spec: AircraftTypeSpec, tripsPerDay: Double,
+                                         operationsScore: Double,
+                                         reputationMultiplier: Double,
+                                         tuning: DemandTuning, comfortOverride: Double? = nil) -> OfferQualityTerms {
+        let trips = min(tripsPerDay, Double(tuning.scheduleQualityTripCap))
         let schedule = pow(trips / tuning.scheduleQualityReferenceTrips,
                            tuning.scheduleQualityExponent)
         let comfort = tuning.comfortBase + tuning.comfortWeight * (comfortOverride ?? spec.comfortBaseline)
@@ -372,13 +395,29 @@ public struct DemandSystem: SimulationSystem {
         reputationMultiplier: Double = 1.0,
         incumbents: [Route], state: GameState,
         catalog: ContentCatalog) -> ServiceDemand {
+        serviceDemand(origin: origin, destination: destination, spec: spec,
+                      tripsPerDay: Double(roundTripsPerDay), fareRatio: fareRatio,
+                      operationsScore: operationsScore, reputationMultiplier: reputationMultiplier,
+                      incumbents: incumbents, state: state, catalog: catalog)
+    }
+
+    /// The same at a fraction of a round trip a day — long haul flown less
+    /// than daily. Its seats a day are the fraction's: one 300-seat aircraft
+    /// on a two-day rotation puts 300 on sale a day, both directions.
+    public static func serviceDemand(
+        origin: AirportCode, destination: AirportCode, spec: AircraftTypeSpec,
+        tripsPerDay: Double, fareRatio: Double,
+        operationsScore: Double = unprovenOperationsScore,
+        reputationMultiplier: Double = 1.0,
+        incumbents: [Route], state: GameState,
+        catalog: ContentCatalog) -> ServiceDemand {
         let tuning = catalog.tuning.demand
-        let seats = Double(max(0, roundTripsPerDay) * 2 * spec.seats)
-        guard roundTripsPerDay > 0, let distance = catalog.distanceKm(origin, destination)
+        let seats = max(0, tripsPerDay) * 2 * Double(spec.seats)
+        guard tripsPerDay > 0, let distance = catalog.distanceKm(origin, destination)
         else { return ServiceDemand(poolPerDay: 0, capturedPerDay: 0, seatsPerDay: 0) }
 
         let quality = offerQualityTerms(
-            spec: spec, roundTripsPerDay: roundTripsPerDay,
+            spec: spec, tripsPerDay: tripsPerDay,
             operationsScore: operationsScore,
             reputationMultiplier: reputationMultiplier, tuning: tuning).product
         let business = utility(fareRatio: fareRatio, quality: quality,
