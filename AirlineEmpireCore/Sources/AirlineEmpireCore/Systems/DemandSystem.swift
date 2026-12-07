@@ -228,9 +228,8 @@ public struct DemandSystem: SimulationSystem {
         let reputation = state.airlines[route.airline]?.reputation
             .demandMultiplier(tuning: catalog.tuning.reputation) ?? 1.0
         let owner = state.airlines[route.airline]
-        let loungeLevels = (owner?.facilities(at: route.origin).lounge ?? 0)
-            + (owner?.facilities(at: route.destination).lounge ?? 0)
-        let airportComfort = Double(loungeLevels) / 2 * catalog.tuning.airportServices.loungeComfortPerLevel
+        let airportComfort = owner?.loungeComfort(
+            on: route, tuning: catalog.tuning.airportServices) ?? 0
         let cabin = cabinTerms(route: route, state: state, catalog: catalog)
         // A route with no flying yet has no record: it is credited with the
         // same unproven score the pre-flight estimate uses, not the perfect

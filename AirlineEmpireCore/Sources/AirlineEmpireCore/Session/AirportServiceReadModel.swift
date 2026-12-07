@@ -23,7 +23,7 @@ public struct AirportServiceReadModel: Equatable, Sendable {
         switch service {
         case .lounge:
             return ("Up to +\(Int((Double(level) * tuning.loungeComfortPerLevel * 100).rounded())) comfort points here",
-                    "Route comfort averages both airports and shares the aircraft comfort cap.")
+                    "Route comfort averages both airports and shares the aircraft comfort cap. Lounges also lift comfort reputation, by up to \(Int((tuning.loungeComfortReputationCap * 100).rounded())) points across the airline.")
         case .ground:
             let cut = Int((Double(level) * tuning.groundRiskReductionPerLevel * 100).rounded())
             return ("\(cut)% lower technical disruption risk",

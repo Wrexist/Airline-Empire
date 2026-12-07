@@ -8,6 +8,11 @@ public struct AirportFacilityTuning: Equatable, Codable, Sendable {
     public let loungeMonthly: Money
     public let groundMonthly: Money
     public let loungeComfortPerLevel: Double
+    /// The most lounges add to the comfort reputation target (plan §9.7).
+    /// Each measured aircraft counts its route's `Airline.loungeComfort`,
+    /// seat-weighted like the cabins; this caps the sum, so a network of
+    /// flagship lounges is a small lift, never a substitute for good cabins.
+    public let loungeComfortReputationCap: Double
     public let groundRiskReductionPerLevel: Double
     /// Game days to build each level.
     public let loungeBuildDays: [Int]
@@ -72,6 +77,10 @@ public struct AirportFacilityTuning: Equatable, Codable, Sendable {
     public init(loungeInstallation: Money = .dollars(750_000), groundInstallation: Money = .dollars(500_000),
                 loungeMonthly: Money = .dollars(15_000), groundMonthly: Money = .dollars(10_000),
                 loungeComfortPerLevel: Double = 0.04, groundRiskReductionPerLevel: Double = 0.10,
+                // At most +5 comfort points, which is at most +0.75 points of
+                // the blended score (comfort weighs 15 %): a conservative
+                // first step (tasks/DECISIONS.md D-018).
+                loungeComfortReputationCap: Double = 0.05,
                 loungeBuildDays: [Int] = [7, 14], groundBuildDays: [Int] = [7, 14],
                 hangarInstallation: [Money] = [.dollars(2_500_000), .dollars(2_500_000)],
                 hangarMonthly: [Money] = [.dollars(40_000), .dollars(70_000)],
@@ -100,6 +109,7 @@ public struct AirportFacilityTuning: Equatable, Codable, Sendable {
         self.loungeInstallation = loungeInstallation; self.groundInstallation = groundInstallation
         self.loungeMonthly = loungeMonthly; self.groundMonthly = groundMonthly
         self.loungeComfortPerLevel = loungeComfortPerLevel
+        self.loungeComfortReputationCap = loungeComfortReputationCap
         self.groundRiskReductionPerLevel = groundRiskReductionPerLevel
         self.loungeBuildDays = loungeBuildDays; self.groundBuildDays = groundBuildDays
         self.hangarInstallation = hangarInstallation; self.hangarMonthly = hangarMonthly
@@ -130,6 +140,7 @@ public struct AirportFacilityTuning: Equatable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case loungeInstallation, groundInstallation, loungeMonthly, groundMonthly
         case loungeComfortPerLevel, groundRiskReductionPerLevel, loungeBuildDays, groundBuildDays
+        case loungeComfortReputationCap
         case hangarInstallation, hangarMonthly, hangarBuildDays, hangarCheckDays, hangarCheckCostFactor
         case crewBaseInstallation, crewBaseMonthly, crewBaseBuildDays, crewBaseEarlierStartMinutes
         case crewBaseExtraMinutes, crewBaseCrewCostFactor
@@ -153,6 +164,7 @@ public struct AirportFacilityTuning: Equatable, Codable, Sendable {
             groundMonthly: try value(.groundMonthly, d.groundMonthly),
             loungeComfortPerLevel: try value(.loungeComfortPerLevel, d.loungeComfortPerLevel),
             groundRiskReductionPerLevel: try value(.groundRiskReductionPerLevel, d.groundRiskReductionPerLevel),
+            loungeComfortReputationCap: try value(.loungeComfortReputationCap, d.loungeComfortReputationCap),
             loungeBuildDays: try value(.loungeBuildDays, d.loungeBuildDays),
             groundBuildDays: try value(.groundBuildDays, d.groundBuildDays),
             hangarInstallation: try value(.hangarInstallation, d.hangarInstallation),
@@ -191,7 +203,8 @@ public struct AirportFacilityTuning: Equatable, Codable, Sendable {
         let days = loungeBuildDays + groundBuildDays + hangarBuildDays + [crewBaseBuildDays, transferCentreBuildDays]
             + pierBuildDays
         return money.allSatisfy { $0.cents >= 0 && $0.cents <= 1_000_000_000_000 }
-            && (0...0.25).contains(loungeComfortPerLevel) && (0...0.4).contains(groundRiskReductionPerLevel)
+            && (0...0.25).contains(loungeComfortPerLevel) && (0...0.25).contains(loungeComfortReputationCap)
+            && (0...0.4).contains(groundRiskReductionPerLevel)
             && loungeBuildDays.count == 2 && groundBuildDays.count == 2
             && [hangarInstallation.count, hangarMonthly.count, hangarBuildDays.count,
                 hangarCheckDays.count, hangarCheckCostFactor.count].allSatisfy { $0 == 2 }

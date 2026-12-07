@@ -46,7 +46,7 @@ PR #42 (`feature/hub-view-3d`). Handoff, gap list and the step-by-step plan: [HU
 - [x] Upgrades step 1: lounge and ground services bought, built and seen inside the hub (`HUB_HANDOFF.md` §0c).
 - [x] Upgrades step 2, first wave: buildings take game days, maintenance hangar, crew base, hub status (Station/Base/Main base), locked plots, construction stages, blueprint preview, ceremonies, hub story (D-017, `HUB_HANDOFF.md` §0d).
 - [ ] Upgrades step 2, next: dedicated pier (Phase D), then hub designation and transfer centre (Phase E) — [HUB_PROGRESSION_PLAN.md](../docs/HUB_PROGRESSION_PLAN.md) §5. Implemented and rebased on the audit fixes (`claude/hub-phase-d-e-rebased`, save v18); open until its macOS CI is green and it ships in its own release (D-018).
-- [ ] Owner decisions still open: terminal congestion (§9.5), lounge → comfort reputation (§9.7), Game Center re-pointing (§9.8).
+- [x] Owner decisions §9.5, §9.7, §9.8 settled in D-018: no congestion for now, hub moments stay in-game; the lounge feeds comfort reputation (done on `claude/lounge-comfort`, ships after D + E).
 
 ## Whole-game audit - 25 September 2026
 

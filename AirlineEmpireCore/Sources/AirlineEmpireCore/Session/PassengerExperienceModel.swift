@@ -46,15 +46,23 @@ public enum ReputationComponent: String, CaseIterable, Sendable {
 ///
 /// `ReputationSystem` drifts the comfort component toward the seat-weighted
 /// `passengerComfort` of the fleet — cabin layout plus onboard upgrades, from
-/// the configuration the player actually flies. Aircraft age does not enter
+/// the configuration the player actually flies — plus a capped lift from the
+/// airline's lounges on those aircraft's routes. Aircraft age does not enter
 /// comfort; it enters reliability. This read model exists so the screen can
 /// say that plainly instead of the stale "newer and larger cabins score
 /// better" the old copy carried.
 public struct FleetComfortSnapshot: Equatable, Sendable {
     public let aircraftCount: Int
-    /// Seat-weighted cabin comfort, identical to the value the reputation
-    /// system drifts toward (`ReputationSystem.seatWeightedComfort`).
+    /// Seat-weighted cabin comfort (`ReputationSystem.seatWeightedComfort`).
     public let seatWeightedComfort: Double
+    /// What lounges add before the clamp at 1, at most the tuning's
+    /// `loungeComfortReputationCap` (`ReputationSystem.loungeComfortBonus`).
+    public let loungeComfort: Double
+    /// The value the comfort component drifts toward, identical to the
+    /// engine's (`ReputationSystem.comfortTarget`).
+    public let target: Double
+    /// What lounges actually add to the target once it is clamped at 1.
+    public var loungeGain: Double { target - min(1, seatWeightedComfort) }
     /// Seat-weighted share of seats in first/business/premium economy.
     public let premiumSeatShare: Double
     /// Seat-weighted onboard upgrade levels per seat: Wi-Fi, dining, seat
@@ -78,9 +86,16 @@ public struct FleetComfortSnapshot: Equatable, Sendable {
             premiumSeats += Double(cabin.first + cabin.business + cabin.premiumEconomy)
             upgradeLevels += count * Double(cabin.wifi + cabin.dining + cabin.seats + cabin.entertainment)
         }
-        guard seats > 0 else { return nil }
+        guard seats > 0,
+              let target = ReputationSystem.comfortTarget(of: airline, state: state, catalog: catalog)
+        else { return nil }
+        let lounges = state.airlines[airline].map {
+            ReputationSystem.loungeComfortBonus(of: fleet, owner: $0, state: state, catalog: catalog)
+        } ?? 0
         return Self(aircraftCount: fleet.count,
                     seatWeightedComfort: comfort / seats,
+                    loungeComfort: lounges,
+                    target: target,
                     premiumSeatShare: premiumSeats / seats,
                     upgradeLevelsPerSeat: upgradeLevels / seats)
     }

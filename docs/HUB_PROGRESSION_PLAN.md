@@ -37,7 +37,7 @@ means:
 The plan's effects plug into these mechanics:
 
 - **Facilities:** two services, lounge and ground services, levels 0–2. They take effect at once.
-  - Lounge: +4 comfort points per level, which adds at most +0.024 to the demand comfort term. It does not feed comfort reputation.
+  - Lounge: +4 comfort points per level, which adds at most +0.024 to the demand comfort term. (Since D-018 it also feeds comfort reputation, capped; see §9.7.)
   - Ground services: −10 % technical disruption per level on departures. It does nothing against storms.
   - Price: $100–150k to build and $10–15k a month per level. That is about 0.2 % of a $35–90M starting balance, so it is a trivial purchase.
 - **Maintenance:** every check takes 3 days at any airport (`FleetSystem.swift:41-53`), and the aircraft's location is never read.
@@ -227,16 +227,28 @@ Each phase is one PR, closed like the hub work so far:
 5. **Terminal congestion as a new pressure (#7).** Yes or no? It gives terminal capacity a real effect for everyone.
 6. **Hub connections (#6).** Confirm it is in scope as the headline of this work.
 7. **Lounge feeding comfort reputation.** Small balance change. Yes or no?
+   **Done (D-018, 7 Dec 2026).** Each aircraft the comfort component is
+   measured on counts the lounge comfort its route meets — the demand term's
+   own figure, (levels at origin + destination) / 2 × 0.04 — weighted by its
+   seats like the cabins, and the lift stops at `loungeComfortReputationCap`
+   (0.05 in `tuning.json`; the target still clamps at 1). So a flagship
+   lounge at the hub of a hub-and-spoke network adds 4 comfort points, which
+   is 0.6 points of the blended score. No new saved state. Code:
+   `ReputationSystem.comfortTarget` / `loungeComfortBonus`,
+   `Airline.loungeComfort(on:tuning:)`; tests in `LoungeComfortTests`. The
+   Passenger Experience comfort card and the lounge's station card quote the
+   lift and the cap from Core.
 8. **Hub achievements.** Game Center is at its 1,000-point ceiling. Re-point to add 2–3 hub achievements (e.g. *Gateway*, *Fully built*), or keep hub moments in-game only?
 
 ## 10. Findings from the research, independent of this plan
 
-These are worth fixing whatever is decided:
+All four are resolved (D-017; the first two pinned by
+`PlanFindingsRegressionTests`, D-018):
 
-- **The *Efficient Turnarounds* programme never adds a rotation.** The scheduler uses the spec turnaround (`FlightSchedulingSystem.swift:28, 83, 100`). It only adds slack.
-- **Maintenance checks cancel that day's flights.** The check starts after the day's flights exist (`FleetSystem` runs after `FlightSchedulingSystem`). Those flights fail to board and expire as cancellations, which hurts reliability reputation. A general fix would start checks at the end of the operating day. The hangar would then make checks shorter, not merely tidier.
-- **Passenger fees** are documented as per departing passenger (`AirportSpec.swift:22`) but charged at the destination (`FlightOpsSystem.swift:215`).
-- A misplaced comment at `EconomySystem.swift:29` ("Loan service" above facility billing).
+- ~~**The *Efficient Turnarounds* programme never adds a rotation.**~~ Resolved: the scheduler plans with `GameState.turnaroundMinutes`, so a shorter turn that fits one more round trip flies it.
+- ~~**Maintenance checks cancel that day's flights.**~~ Resolved: `FlightSchedulingSystem.fliesToday` gives an aircraft whose wear will send it to a check today no flights, so nothing expires as a cancellation.
+- ~~**Passenger fees** documented as per departing passenger but charged at the destination.~~ Resolved: `AirportSpec.passengerFee` now documents the landing charge, which over a round trip equals the departing charge.
+- ~~A misplaced comment at `EconomySystem.swift:29`.~~ Resolved: station upkeep and loan service each have their own comment.
 
 ## Implemented: Phase D, the dedicated pier (2026-10-18)
 
