@@ -46,12 +46,10 @@ jobs:
           cp AirlineEmpireApp/UITests/UITestSupport.swift comparison/baseline/AirlineEmpireApp/UITests/
           shasum -a 256 comparison/*/AirlineEmpireApp/UITests/Fixtures/rival-pressure-late-game.json
           git rev-parse HEAD > comparison/candidate-sha.txt
-          # A fresh device on the iOS 27.1 runtime, the one that matches the
-          # toolchain and that the Duo lane proved this image carries; the
-          # 26.2 pin it replaces is not promised on the xcode-27 preview image.
-          xcrun simctl create 'Release comparison' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max com.apple.CoreSimulator.SimRuntime.iOS-27-1 > comparison/simulator-id.txt
-          xcrun simctl boot "$(cat comparison/simulator-id.txt)"
-          xcrun simctl bootstatus "$(cat comparison/simulator-id.txt)" -b
+          # One device for both variants, picked like every other lane: the
+          # 27.1 runtime on this image takes only the iPhone Duo, so the
+          # picker falls back to the image's newest other iOS 27 runtime.
+          python3 scripts/ci/pick-simulator.py --runtime 27.1 --name 'iPhone 17 Pro Max' --fallback '^iPhone [0-9]+ Pro Max$' | tail -1 > comparison/simulator-id.txt
       - name: Measure baseline then candidate on the same simulator
         run: |
           set -o pipefail
