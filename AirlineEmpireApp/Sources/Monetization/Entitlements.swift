@@ -367,8 +367,15 @@ final class Entitlements {
             guard let result = await StoreKit.Transaction.latest(for: tier.rawValue),
                   case .verified(let transaction) = result,
                   !transaction.isUpgraded,
-                  let ended = transaction.revocationDate ?? transaction.expirationDate,
-                  ended <= Date() else { continue }
+                  let recorded = transaction.revocationDate ?? transaction.expirationDate
+            else { continue }
+            // `currentEntitlements` has already said this grants nothing, so
+            // it has ended whatever its date reads. An expiry stamped a few
+            // milliseconds ahead of this device's clock (a lapse StoreKit
+            // reports by status, or a clock that differs from Apple's) used
+            // to fail an `ended <= now` check, and a lapsed subscriber was
+            // told there was nothing to restore (StoreKitPurchaseTests, #61).
+            let ended = min(recorded, Date())
             if latest.map({ ended > $0.date }) ?? true {
                 latest = (tier: tier, date: ended,
                           refunded: transaction.revocationDate != nil)
