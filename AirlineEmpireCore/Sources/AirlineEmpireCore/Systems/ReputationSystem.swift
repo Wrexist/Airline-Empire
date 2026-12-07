@@ -39,9 +39,9 @@ public struct ReputationSystem: SimulationSystem {
                              toward: serviceTarget, rate: tuning.driftRate)
 
             // Comfort: seat-weighted hardware quality of the cabins
-            // passengers actually sit in.
-            if let target = Self.seatWeightedComfort(of: Self.comfortFleet(of: airlineID, state: state),
-                                                    catalog: context.catalog) {
+            // passengers actually sit in, plus the airline's lounges at the
+            // airports those aircraft fly from (plan §9.7, capped).
+            if let target = Self.comfortTarget(of: airlineID, state: state, catalog: context.catalog) {
                 Reputation.drift(&airline.reputation.comfort,
                                  toward: target, rate: tuning.driftRate)
             }
@@ -119,8 +119,46 @@ extension ReputationSystem {
         state.fleet(of: airline).filter { !$0.status.isOnOrder && $0.assignedRoute != nil }
     }
 
-    /// Seat-weighted cabin comfort — exactly the value the comfort component
-    /// drifts toward when given `comfortFleet`, and nil when nothing in the
+    /// The value the comfort component drifts toward: seat-weighted cabin
+    /// comfort plus the lounge lift, clamped at 1. Nil when nothing in the
+    /// fleet can be measured. One definition for the daily drift and the
+    /// Passenger Experience screen (`FleetComfortSnapshot`).
+    public static func comfortTarget(of airline: AirlineID, state: GameState,
+                                     catalog: ContentCatalog) -> Double? {
+        let fleet = comfortFleet(of: airline, state: state)
+        guard let cabins = seatWeightedComfort(of: fleet, catalog: catalog) else { return nil }
+        let lounges = state.airlines[airline].map {
+            loungeComfortBonus(of: fleet, owner: $0, state: state, catalog: catalog)
+        } ?? 0
+        return min(1, cabins + lounges)
+    }
+
+    /// What lounges add to the comfort target (plan §9.7): each measured
+    /// aircraft counts the lounge comfort its route meets at its two ends
+    /// (`Airline.loungeComfort`, the demand term's own figure), weighted by
+    /// its seats like the cabins, and the sum stops at
+    /// `loungeComfortReputationCap`. A lounge lifts comfort only for the
+    /// passengers who pass through it, so one flagship lounge at a station
+    /// the network barely touches is worth little here.
+    public static func loungeComfortBonus(of fleet: [Aircraft], owner: Airline, state: GameState,
+                                          catalog: ContentCatalog) -> Double {
+        let tuning = catalog.tuning.airportServices
+        var seatSum = 0.0
+        var weighted = 0.0
+        for aircraft in fleet {
+            guard let spec = catalog.aircraftType(aircraft.typeCode) else { continue }
+            let seats = Double(aircraft.cabin(for: spec).totalSeats)
+            seatSum += seats
+            if let routeID = aircraft.assignedRoute, let route = state.routes[routeID] {
+                weighted += seats * owner.loungeComfort(on: route, tuning: tuning)
+            }
+        }
+        guard seatSum > 0 else { return 0 }
+        return min(tuning.loungeComfortReputationCap, weighted / seatSum)
+    }
+
+    /// Seat-weighted cabin comfort — the cabin part of `comfortTarget` when
+    /// given `comfortFleet`, and nil when nothing in the
     /// fleet can be measured (no aircraft, or no catalog type for any of them).
     public static func seatWeightedComfort(of fleet: [Aircraft],
                                            catalog: ContentCatalog) -> Double? {

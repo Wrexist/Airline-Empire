@@ -254,6 +254,14 @@ extension Airline {
     public func facilities(at airport: AirportCode) -> AirportFacilities {
         airportFacilities?[airport] ?? AirportFacilities()
     }
+    /// The lounge comfort passengers on a route meet: the mean of the lounge
+    /// levels at its two ends, at `loungeComfortPerLevel` a level. One
+    /// definition for the demand comfort term and the comfort reputation
+    /// target (plan §9.7), so the two cannot disagree on what a lounge is worth.
+    public func loungeComfort(on route: Route, tuning: AirportFacilityTuning) -> Double {
+        let levels = facilities(at: route.origin).lounge + facilities(at: route.destination).lounge
+        return Double(levels) / 2 * tuning.loungeComfortPerLevel
+    }
     /// What will stand once every building ordered here has opened.
     public func plannedFacilities(at airport: AirportCode) -> AirportFacilities {
         var planned = facilities(at: airport)

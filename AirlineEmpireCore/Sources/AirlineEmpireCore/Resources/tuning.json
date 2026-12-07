@@ -236,6 +236,7 @@
   "loungeMonthly": {"cents": 1500000},
   "groundMonthly": {"cents": 1000000},
   "loungeComfortPerLevel": 0.04,
+  "loungeComfortReputationCap": 0.05,
   "groundRiskReductionPerLevel": 0.1,
   "loungeBuildDays": [7, 14],
   "groundBuildDays": [7, 14],
