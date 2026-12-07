@@ -357,3 +357,29 @@ balance battery should run with buildings once AI investment exists. The
 terminal-congestion pressure, the lounge feeding comfort reputation and Game
 Center re-pointing stay undecided and unchanged.
 
+
+## D-018 — Owner decisions delegated to a three-lens jury (7 Dec 2026)
+
+**Context:** The owner handed every open decision to Claude ("du gör alla
+besluten"). Three independent jurors voted on each one: player and game design,
+business and App Store, engineering risk. Majority wins; ties go to the lower
+risk.
+**Decisions:**
+- **Switch to Lifetime row (MON-10): keep.** 3–0. A weekly subscriber otherwise
+  has no way to Lifetime; the caption says the subscription keeps renewing.
+- **iPad adaptable tab view (SHELL-07): adopt, keeping the airline name in the
+  sidebar header, in the same release as the Xcode 27.1 switch.** 2–1 (business
+  wanted to wait). The iPad screenshots are re-shot in that round anyway.
+- **Phase D + E (`claude/hub-phase-d-e`): merge next, rebased on the audit fixes,
+  and shipped in a release of its own.** 3–0. Save v18 cannot be opened by older
+  builds, so it never shares a release with other risk.
+- **Terminal congestion (plan §9.5): no, not now.** 2–1. A penalty for everyone
+  whose cure sits in Pro eras reads as a nerf to sell the fix.
+- **Lounge feeds comfort reputation (§9.7): yes, after D + E.** 3–0.
+- **Game Center hub achievements (§9.8): keep hub moments in-game.** 3–0. The 17
+  live achievements already total 1,000 points.
+- **Xcode 27.1: with the next release, never in the same release as D + E.** 3–0.
+- **Plan §10 findings:** already fixed on main (D-017); regression tests to add.
+**Release order:** the 6 Dec audit fixes (Xcode 26.6) → Xcode 27.1 + SHELL-07 +
+iPhone Duo screenshots → Phase D + E alone → lounge comfort. Uploads and App
+Review submissions stay with the owner.

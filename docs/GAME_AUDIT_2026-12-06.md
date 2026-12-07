@@ -73,13 +73,9 @@ No P0 (crash or certain data loss) was found anywhere.
 - **SHELL-07** iPad Split View resizes still rebuild the non-map tabs. The fix switches the
   iPad shell to the iOS 18 adaptable tab view, which changes how the iPad looks: an owner
   decision, not a bug fix.
-- **HUB-05** staged (yielding) hub scene build; **HUB-12** per-frame label equality while a
-  pop-up moves; **MAP-17** two small per-frame dictionaries; **MON-13** pausing the paywall
-  sky off screen; **CORE-06** `savedAt` in the envelope; **CORE-16** a real v10 save fixture
-  (none exists).
-- An unreachable aircraft shows in the picker as "N km beyond its range" (distance to the
-  nearer end) rather than a dedicated "parked too far away" reason; a new `Blocker` case
-  would be cleaner.
+- **CORE-06** `savedAt` in the envelope; **CORE-16** a real v10 save fixture (none exists).
+- Finished in PR #58: HUB-05 (staged hub build), HUB-12, MAP-17, MON-13, and a dedicated
+  `parkedOutOfReach` reason in the assign picker. Owner decisions: `tasks/DECISIONS.md` D-018.
 
 ## Needs a device
 
