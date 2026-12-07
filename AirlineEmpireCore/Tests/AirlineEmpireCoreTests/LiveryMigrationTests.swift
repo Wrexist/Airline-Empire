@@ -52,7 +52,7 @@ struct LiveryMigrationTests {
 
     @Test("The version bumped, and the chain still reaches back to v9")
     func chainIsContiguous() {
-        #expect(SaveFormat.currentVersion == 17)
+        #expect(SaveFormat.currentVersion == 18)
         #expect(MigrationChain.standard.minimumSupportedVersion == 9)
     }
 
@@ -242,5 +242,47 @@ struct RealOlderSaveTests {
         // And it saves and reopens in today's format.
         let codec = JSONSaveCodec(catalog: catalog)
         #expect(try codec.decode(codec.encode(engine.state)) == engine.state)
+    }
+
+    /// The last format before hub connections (Phase D + E, v18), written
+    /// by the v17 engine itself — main at `52662db`, with the 6 Dec audit
+    /// fixes — rather than a v18 payload with keys taken out:
+    /// `ae-rival-probe 2039 240 ARN --save <file> --snapshot-hour 14`. Every
+    /// player since the audit release holds a save of this shape, so it is
+    /// the upgrade every one of them takes.
+    @Test("A real v17 save opens in v18 with no hub connections, runs a month and re-saves as v18")
+    func realV17SaveLoadsAndRuns() throws {
+        let url = Self.fixtures.appendingPathComponent("v17-before-hub-connections.json")
+        let data = try Data(contentsOf: url)
+        let envelope = try JSONDecoder().decode(SaveEnvelope.self, from: data)
+        #expect(envelope.formatVersion == 17, "The fixture was regenerated: it must stay a v17 file")
+        #expect(SaveFormat.currentVersion == 18)
+        let catalog = try #require(ContentCatalog.shipped)
+        let codec = JSONSaveCodec(catalog: catalog)
+        let state = try codec.decode(data)
+        #expect(state.playerAirline != nil)
+        #expect(state.integrityViolations().isEmpty)
+        // The audit fields it was written with survive the step...
+        #expect(state.routes.values.contains { $0.fareToday != nil })
+        #expect(state.routes.values.contains { $0.economicsThisMonth.seatsFlown > 0 })
+        // ...and Phase D + E start empty: no transfer centre, no pier, no
+        // connections, nothing transferred.
+        for airline in state.airlines.values {
+            #expect(airline.designatedHubs.isEmpty)
+            #expect((airline.airportFacilities ?? [:]).values.allSatisfy { $0.pier == 0 })
+            #expect(airline.connectingFlowsToday == nil)
+            #expect(airline.hubTransfers == nil)
+        }
+        #expect(state.routes.values.allSatisfy { $0.connectionsToday == nil })
+
+        let engine = SimulationEngine(state: state, systems: GamePipeline.standard(),
+                                      catalog: catalog)
+        engine.advance(ticks: Fixtures.ticksPerDay * 30)
+        #expect(engine.state.integrityViolations().isEmpty)
+        #expect(engine.state.routes.values.contains { $0.stats.flightsCompleted > 0 })
+
+        let saved = try codec.encode(engine.state)
+        #expect(try JSONDecoder().decode(SaveEnvelope.self, from: saved).formatVersion == 18)
+        #expect(try codec.decode(saved) == engine.state)
     }
 }
