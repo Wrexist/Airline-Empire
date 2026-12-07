@@ -86,14 +86,23 @@ public struct RepayLoanCommand: Command, Equatable {
     }
 
     /// Addresses `loan` by its drawdown time, at its current position in
-    /// `loans` (or position 0 when it is not there, which then refuses).
+    /// `loans`. `loan` may be a stale copy (a monthly payment changed it
+    /// while a confirmation stayed open), so when it is no longer in `loans`
+    /// as given, the one loan drawn at its time is used — and when two were
+    /// drawn in the same tick there is no telling which, so the index is left
+    /// invalid and the command refuses rather than repaying the other one.
     public init(airline: AirlineID, loan: Loan, in loans: [Loan]) {
-        self.init(airline: airline,
-                  loanIndex: loans.firstIndex(of: loan) ?? 0,
-                  loanTakenAt: loan.takenAt)
+        let sameTime = loans.indices.filter { loans[$0].takenAt == loan.takenAt }
+        let index = loans.firstIndex(of: loan)
+            ?? (sameTime.count == 1 ? sameTime[0] : -1)
+        self.init(airline: airline, loanIndex: index, loanTakenAt: loan.takenAt)
     }
 
     /// The position of the loan this command means in `loans`, or nil.
+    ///
+    /// Loans drawn in the same tick share `takenAt`, so the time alone names
+    /// one only when it is unique; otherwise the index must still point at a
+    /// loan of that time, or the command is refused.
     func resolvedIndex(in loans: [Loan]) -> Int? {
         guard let takenAt = loanTakenAt else {
             return loans.indices.contains(loanIndex) ? loanIndex : nil
@@ -101,7 +110,8 @@ public struct RepayLoanCommand: Command, Equatable {
         if loans.indices.contains(loanIndex), loans[loanIndex].takenAt == takenAt {
             return loanIndex
         }
-        return loans.firstIndex { $0.takenAt == takenAt }
+        let sameTime = loans.indices.filter { loans[$0].takenAt == takenAt }
+        return sameTime.count == 1 ? sameTime[0] : nil
     }
 
     public func validate(state: GameState, catalog: ContentCatalog) -> CommandRejection? {

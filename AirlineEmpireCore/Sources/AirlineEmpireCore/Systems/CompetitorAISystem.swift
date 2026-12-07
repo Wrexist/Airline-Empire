@@ -624,12 +624,19 @@ public struct CompetitorAISystem: SimulationSystem {
     private func routeNeedsAnotherAircraft(_ route: Route, state: GameState,
                                            context: SimContext) -> Bool {
         let assigned = route.assignedAircraft.sorted().compactMap { state.aircraft[$0] }
-        guard let first = assigned.first,
-              let spec = context.catalog.aircraftType(first.typeCode) else { return true }
-        let perAircraft = FlightSchedulingSystem.roundTripsPerAircraftPerDay(
-            distanceKm: route.distanceKm, spec: spec, ops: context.catalog.tuning.ops)
-        guard perAircraft > 0 else { return false }
-        return perAircraft * assigned.count < route.dailyRoundTrips
+        guard !assigned.isEmpty else { return true }
+        // Each airframe at its own type's capacity, as the scheduler sums
+        // them (`rotationCapacity`). Multiplying the first airframe's capacity
+        // by the fleet count overstated a mixed route — 3 + 1 read as 6 — and
+        // left a hot route short. Airframes still on order count here, unlike
+        // in the scheduler: one is already coming, so do not buy another.
+        let capacity = assigned.reduce(0) { total, aircraft in
+            guard let spec = context.catalog.aircraftType(aircraft.typeCode) else { return total }
+            return total + FlightSchedulingSystem.roundTripsPerDay(
+                spec: spec, on: route, state: state, catalog: context.catalog)
+        }
+        guard capacity > 0 else { return false }
+        return capacity < route.dailyRoundTrips
     }
 
     private func routeServableBy(_ aircraft: Aircraft, route: Route,

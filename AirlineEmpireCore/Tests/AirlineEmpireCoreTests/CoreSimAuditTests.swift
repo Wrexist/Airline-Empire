@@ -427,6 +427,42 @@ struct CoreSimFinanceAuditTests {
                 == -chosen.principalRemaining)
     }
 
+    /// Codex review on PR #57: two loans drawn in the same tick share
+    /// `takenAt`. A stale copy of one (a monthly payment changed it while the
+    /// confirmation was open) must refuse, not repay whichever sits first.
+    @Test func ambiguousSameTickLoansAreNeverConfused() throws {
+        let (catalog, engine, airline) = try FleetFixtures.catalogAndEngine(systems: [])
+        #expect(engine.applyNow(TakeLoanCommand(airline: airline, amount: .dollars(20_000_000),
+                                                termMonths: 24)) == .applied)
+        #expect(engine.applyNow(TakeLoanCommand(airline: airline, amount: .dollars(5_000_000),
+                                                termMonths: 24)) == .applied)
+        let loans = try #require(engine.state.airlines[airline]?.loans)
+        try #require(loans.count == 2 && loans[0].takenAt == loans[1].takenAt)
+
+        // A fresh copy still names its own loan.
+        let fresh = RepayLoanCommand(airline: airline, loan: loans[1], in: loans)
+        #expect(fresh.loanIndex == 1)
+
+        // A stale copy of the second loan: its value no longer matches.
+        var stale = loans[1]
+        stale.principalRemaining = stale.principalRemaining - .dollars(100_000)
+        let command = RepayLoanCommand(airline: airline, loan: stale, in: loans)
+        #expect(command.validate(state: engine.state, catalog: catalog)?.code
+                == "finance.noSuchLoan")
+
+        // And an index that no longer points at a loan of that time refuses
+        // rather than falling back to the first same-time loan.
+        var shifted = engine.state
+        shifted.airlines[airline]!.loans.remove(at: 1)
+        shifted.airlines[airline]!.loans.append(loans[1])
+        shifted.airlines[airline]!.loans.insert(
+            Loan(principalRemaining: .dollars(1_000_000), annualRateBasisPoints: 900,
+                 monthlyPayment: .dollars(50_000), monthsRemaining: 24,
+                 takenAt: SimTime(rawMinutes: loans[0].takenAt.rawMinutes + 60)), at: 0)
+        #expect(RepayLoanCommand(airline: airline, loanIndex: 0, loanTakenAt: loans[0].takenAt)
+            .validate(state: shifted, catalog: catalog)?.code == "finance.noSuchLoan")
+    }
+
     /// CORESIM-13: a collapsed airline repays nothing.
     @Test func repayRejectsCollapsedAirline() throws {
         let (catalog, engine, airline) = try FleetFixtures.catalogAndEngine(systems: [])
