@@ -43,10 +43,17 @@ public struct AssignmentCandidate: Equatable, Sendable {
         case notDelivered(deliveryAt: SimTime)
         /// Already flying something else.
         case alreadyAssigned(RouteID)
-        /// The route is longer than the aeroplane can fly — or, with the
-        /// ferry's distance, the aeroplane stands where neither end of the
-        /// route is within its range, so it could never get there.
+        /// The route is longer than the aeroplane can fly.
         case beyondRange(rangeKm: Int, distanceKm: Int)
+        /// The route is within range, but the aeroplane is parked where
+        /// neither end is: the scheduler could never ferry it there, so it
+        /// would sit billing for good. Its own case rather than `beyondRange`
+        /// with the ferry's distance, because the two ask different things
+        /// of the player — a shorter route or a longer-range type for one,
+        /// moving this aeroplane nearer first for the other — and only the
+        /// parking airport makes the second readable. `nearerEndKm` is the
+        /// distance to the closer end of the route.
+        case parkedOutOfReach(at: AirportCode, nearerEndKm: Int, rangeKm: Int)
         /// One end cannot take an aircraft this size. Names which end —
         /// "this route is unsuitable" is not something a player can act on,
         /// and the two ends are usually not equally replaceable.
@@ -194,18 +201,15 @@ extension GameState {
         }
         // Within range of the route, but standing where neither end is
         // within a ferry's reach: the scheduler could never bring it there.
-        // Reported as `beyondRange` with the ferry's distance — the shortfall
-        // is the fact the player can act on (move it nearer first), and a
-        // case of its own would break every exhaustive switch over
-        // `Blocker` in the app. The validator's code is
-        // `route.unreachableFromLocation`.
+        // The validator's code is `route.unreachableFromLocation`.
         if !FlightSchedulingSystem.canReach(aircraft, route: route, catalog: catalog) {
             return AssignmentCandidate(
                 aircraftID: aircraft.id, routeID: route.id,
-                blocker: .beyondRange(rangeKm: spec.rangeKm,
-                                      distanceKm: nearestEndDistanceKm(from: aircraft.location,
-                                                                       route: route,
-                                                                       catalog: catalog)))
+                blocker: .parkedOutOfReach(
+                    at: aircraft.location,
+                    nearerEndKm: nearestEndDistanceKm(from: aircraft.location,
+                                                      route: route, catalog: catalog),
+                    rangeKm: spec.rangeKm))
         }
         return AssignmentCandidate(aircraftID: aircraft.id, routeID: route.id,
                                    note: note(aircraft: aircraft, route: route,

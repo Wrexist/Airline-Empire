@@ -28,4 +28,18 @@ final class VocabularyTests: XCTestCase {
         XCTAssertEqual(Vocab.briefingAlertTitle(.groundedRoutes(count: 1)), "One route has no aircraft")
         XCTAssertEqual(Vocab.briefingAlertTitle(.losingRoutes(count: 4)), "4 routes are losing money")
     }
+
+    /// An aircraft parked where it can never ferry to a route it could fly
+    /// says where it is, not a range shortfall the route does not have.
+    func testParkedOutOfReachNamesTheAirportAndDistance() {
+        let text = Vocab.blocker(.parkedOutOfReach(at: "ARN", nearerEndKm: 2_100,
+                                                   rangeKm: 1_450))
+        XCTAssertEqual(text,
+                       "Parked at ARN, \(Format.grouped(2_100)) km from the nearer end — beyond its range")
+    }
+
+    func testBeyondRangeStillSaysTheShortfall() {
+        XCTAssertEqual(Vocab.blocker(.beyondRange(rangeKm: 1_600, distanceKm: 4_452)),
+                       "\(Format.grouped(2_852)) km beyond its range")
+    }
 }

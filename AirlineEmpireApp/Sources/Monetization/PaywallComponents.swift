@@ -17,6 +17,12 @@ import AirlineEmpireCore
 /// same picture, finished and still — the art is the arcs, not the movement.
 struct PaywallSky: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// False while the paywall's scroll view has carried the header out of
+    /// sight (iOS 18's `onScrollVisibilityChange`). The page is a plain
+    /// `VStack`, so nothing else stops the timeline while the player reads
+    /// the plans below it (MON-13). Starts true, and on iOS 17 — or outside
+    /// a scroll view — it never changes, which is the old behaviour.
+    @State private var isOnScreen = true
 
     /// Arc definitions in unit space: start, end, and how high the curve bows.
     private static let arcs: [(from: CGPoint, to: CGPoint, bow: CGFloat,
@@ -28,7 +34,10 @@ struct PaywallSky: View {
 
     var body: some View {
         ZStack {
-            if reduceMotion {
+            // Off screen it is the held picture, with no timeline behind it.
+            // Nobody sees the swap: progress comes from the wall clock, so
+            // scrolling back picks the loop up where it would have been.
+            if reduceMotion || !isOnScreen {
                 sky(progress: 1)
             } else {
                 TimelineView(SkySchedule()) { context in
@@ -39,6 +48,7 @@ struct PaywallSky: View {
         }
         .frame(height: 112)
         .frame(maxWidth: .infinity)
+        .modifier(SkyScrollVisibility(isVisible: $isOnScreen))
         .accessibilityElement()
         .accessibilityLabel("Airline Empire Pro")
     }
@@ -395,6 +405,25 @@ struct PaywallPlanCard: View {
                 .fill(Color.secondary.opacity(0.25))
                 .frame(width: 62, height: 20)
                 .accessibilityLabel("Loading price")
+        }
+    }
+}
+
+/// Reports whether the view is inside the enclosing scroll view's visible
+/// area, on iOS 18 and later. iOS 17 has no such callback; there the binding
+/// keeps its initial value and the caller behaves as it always did.
+private struct SkyScrollVisibility: ViewModifier {
+    @Binding var isVisible: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            // Any sliver showing counts as visible: a header still partly
+            // on screen should keep moving, not jump to its held picture.
+            content.onScrollVisibilityChange(threshold: 0.01) { visible in
+                isVisible = visible
+            }
+        } else {
+            content
         }
     }
 }
