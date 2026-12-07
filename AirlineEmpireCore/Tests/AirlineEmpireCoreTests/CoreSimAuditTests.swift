@@ -64,16 +64,17 @@ struct CoreSimRouteAuditTests {
         #expect(FlightSchedulingSystem.ferryTarget(for: aircraft, route: route,
                                                    catalog: catalog) == nil)
 
-        // The picker says so too, with the ferry's shortfall.
+        // The picker says so too, naming where it is parked.
         let candidate = engine.state.candidate(aircraft: aircraft, route: route, catalog: catalog)
-        guard case .beyondRange(let rangeKm, let distanceKm)? = candidate.blocker else {
+        guard case .parkedOutOfReach(let at, let nearerEndKm, let rangeKm)? = candidate.blocker else {
             Issue.record("expected a blocker, got \(String(describing: candidate.blocker))")
             return
         }
+        #expect(at == "ARN")
         #expect(rangeKm == spec.rangeKm)
-        #expect(distanceKm > spec.rangeKm)
-        #expect(distanceKm == min(catalog.distanceKm("ARN", "MAD")!,
-                                  catalog.distanceKm("ARN", "BCN")!))
+        #expect(nearerEndKm > spec.rangeKm)
+        #expect(nearerEndKm == min(catalog.distanceKm("ARN", "MAD")!,
+                                   catalog.distanceKm("ARN", "BCN")!))
     }
 
     /// The same aircraft onto a route it can ferry to is still accepted.

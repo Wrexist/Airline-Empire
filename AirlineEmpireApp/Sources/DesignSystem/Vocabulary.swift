@@ -602,6 +602,12 @@ extension Vocab {
             // route" makes the reader do the subtraction; "2,852 km short"
             // is the same fact already used.
             return "\(Format.grouped(Int64(distanceKm - rangeKm))) km beyond its range"
+        case .parkedOutOfReach(let airport, let nearerEndKm, _):
+            // The route itself is in range, so a shortfall would mislead:
+            // what stops it is where it stands. Naming the airport tells the
+            // player what to fix — fly it nearer first — and the distance
+            // says how far off it is.
+            return "Parked at \(airport.raw), \(Format.grouped(Int64(nearerEndKm))) km from the nearer end — beyond its range"
         case .runwayTooSmall(let airport, _, _):
             return "\(airport.raw) cannot take this aircraft"
         case .roundTripExceedsDay(let roundTripMinutes, let operatingMinutes):

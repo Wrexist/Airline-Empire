@@ -543,8 +543,10 @@ final class MapRenderCache {
     ///
     /// `airports` is one copy per airport — `MapFrame` passes the copy
     /// nearest the middle of the canvas — and the replay below re-projects
-    /// each remembered label onto that same copy.
-    func airportLabels(airports: [(MapModel.MapAirport, CGPoint)],
+    /// each remembered label onto that same copy. A closure because only a
+    /// placement needs it: the replay never reads it, so a frame that
+    /// replays does not build it.
+    func airportLabels(airports: () -> [(MapModel.MapAirport, CGPoint)],
                        byCode: [AirportCode: MapModel.MapAirport],
                        projector: MapProjector, policy: MapDetailPolicy,
                        selected: AirportCode?, revision: UInt64, settle: Int,
@@ -604,7 +606,7 @@ final class MapRenderCache {
 
         placementRuns += 1
         let labels = MapLabelLayout.place(
-            airports, level: policy.level, zoom: policy.zoom,
+            airports(), level: policy.level, zoom: policy.zoom,
             selected: selected, limit: limit,
             bounds: labelBounds,
             markerRadius: markerRadius, textWidth: textWidth,
@@ -738,6 +740,23 @@ final class MapRenderCache {
         let gradient = Gradient(colors: [color.opacity(quantised), color.opacity(0)])
         heatGradients[key] = gradient
         return gradient
+    }
+
+    // MARK: - Airport movement buffer
+
+    /// The frame's per-airport movement sums (`MapFrame.airportMovements`).
+    /// They change every frame, with the interpolated clock, so this is a
+    /// reused buffer rather than a cache: emptied keeping its capacity and
+    /// refilled, where it was a fresh dictionary each frame. The previous
+    /// frame's reference is gone by the time the next one refills it, so
+    /// the refill mutates in place instead of copying.
+    private var movementBuffer: [AirportCode: Double] = [:]
+
+    func refillMovementBuffer(_ fill: (inout [AirportCode: Double]) -> Void)
+        -> [AirportCode: Double] {
+        movementBuffer.removeAll(keepingCapacity: true)
+        fill(&movementBuffer)
+        return movementBuffer
     }
 
     // MARK: - Flight trail arcs
