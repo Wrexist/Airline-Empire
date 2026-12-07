@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AirlineEmpireCore
 
 /// The world map, which is also the game's home screen
@@ -98,7 +99,8 @@ struct MapScreen: View {
         ProcessInfo.processInfo.arguments.contains("-AEUITestProbes")
     private var probesEnabled: Bool { Self.probesArgument }
     /// The last single tap, so a second one close behind it — within 0.3 s
-    /// and 30 pt — reads as a double tap (`tapped(at:)`).
+    /// and 30 pt — reads as a double tap (`tapped(at:)`). iOS 17 only: iOS
+    /// 18+ uses UIKit's recognizer (`mapDoubleTap`).
     @State private var lastTap: TapRecord?
     private struct TapRecord {
         let time: Date
@@ -394,6 +396,13 @@ struct MapScreen: View {
         // second tap close behind it is the zoom (`tapped(at:)`).
         .onTapGesture { location in
             tapped(at: location, size: gestureSize, model: model)
+        }
+        // The double tap is UIKit's own on iOS 18+, timed between the
+        // touches themselves. Timing it in `tapped(at:)` measured between
+        // two handler calls, and on iOS 27 the first tap's selection work
+        // pushed the second handler past the window: no zoom.
+        .mapDoubleTap { location in
+            doubleTapped(at: location, size: gestureSize)
         }
         .accessibilityElement()
         .accessibilityIdentifier("ae-map-canvas")
@@ -717,16 +726,23 @@ struct MapScreen: View {
     /// an airport is usually aiming at anyway.
     private func tapped(at location: CGPoint, size: CGSize, model: MapModel) {
         let now = Date()
-        if let last = lastTap, now.timeIntervalSince(last.time) < 0.3,
+        if !MapDoubleTap.isNative, let last = lastTap,
+           now.timeIntervalSince(last.time) < 0.3,
            hypot(location.x - last.location.x, location.y - last.location.y) < 30 {
             lastTap = nil
-            camera.stopFollowing(landingAt: followMemory.lastPoint)
-            followMemory.clear()
-            camera.zoomIn(about: location, size: size)
+            doubleTapped(at: location, size: size)
             return
         }
         lastTap = TapRecord(time: now, location: location)
         handleTap(at: location, model: model)
+    }
+
+    /// Zooms in about a double tap. The taps before it have already selected
+    /// whatever was under the finger.
+    private func doubleTapped(at location: CGPoint, size: CGSize) {
+        camera.stopFollowing(landingAt: followMemory.lastPoint)
+        followMemory.clear()
+        camera.zoomIn(about: location, size: size)
     }
 
     private func handleTap(at location: CGPoint, model: MapModel) {
@@ -1563,5 +1579,63 @@ private struct MapFrameAccessibility: ViewModifier {
                     catch { return }
                 }
             }
+    }
+}
+
+// MARK: - Double tap
+
+/// Whether the map's double tap comes from UIKit (iOS 18+) rather than from
+/// timing single taps in `tapped(at:)`.
+enum MapDoubleTap {
+    static let isNative: Bool = {
+        if #available(iOS 18.0, *) { return true }
+        return false
+    }()
+}
+
+/// A UIKit double-tap recognizer that runs beside SwiftUI's single tap
+/// without delaying it: single taps still select at once, and the double
+/// tap is recognised from the touches' own timestamps.
+@available(iOS 18.0, *)
+private struct MapDoubleTapRecognizer: UIGestureRecognizerRepresentable {
+    let action: (CGPoint) -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
+        let recognizer = UITapGestureRecognizer()
+        recognizer.numberOfTapsRequired = 2
+        recognizer.cancelsTouchesInView = false
+        recognizer.delaysTouchesEnded = false
+        recognizer.delegate = context.coordinator
+        return recognizer
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer,
+                                         context: Context) {
+        guard recognizer.state == .ended else { return }
+        action(context.converter.localLocation)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool { true }
+    }
+}
+
+extension View {
+    /// Adds the map's double tap where UIKit provides it (iOS 18+). On iOS
+    /// 17 `tapped(at:)` still recognises it from two single taps.
+    @ViewBuilder
+    func mapDoubleTap(_ action: @escaping (CGPoint) -> Void) -> some View {
+        if #available(iOS 18.0, *) {
+            self.gesture(MapDoubleTapRecognizer(action: action))
+        } else {
+            self
+        }
     }
 }
