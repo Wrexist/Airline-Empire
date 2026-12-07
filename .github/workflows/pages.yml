@@ -63,7 +63,9 @@ jobs:
           fi
 
       - uses: actions/configure-pages@v6
-      - uses: actions/upload-pages-artifact@v3
+      # v5 wraps upload-artifact v7 (Node 24); v3 was the last Node 20 action
+      # here. Like v4, it leaves out dotfiles unless asked: site/ has none.
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
       - id: deployment

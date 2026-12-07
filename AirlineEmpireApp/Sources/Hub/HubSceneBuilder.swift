@@ -146,8 +146,7 @@ struct HubSceneBuilder {
         }
         if p.kind == .gateSign, let label = p.label {
             let number = label.replacingOccurrences(of: "Gate ", with: "")
-            let text = ModelEntity(mesh: .generateText(number, extrusionDepth: 0.05,
-                                                       font: .systemFont(ofSize: 0.9, weight: .bold)),
+            let text = ModelEntity(mesh: HubModelCache.shared.text(number, extrusionDepth: 0.05, size: 0.9, weight: .bold),
                                    materials: [materials[.lamp]])
             text.components.set(HubMaterialTag(key: .lamp))
             text.position = [0.4, 0.1, 0.25]
@@ -710,8 +709,7 @@ struct HubSceneBuilder {
         }
         // City name on the landside roof edge.
         if let label = p.label {
-            let text = ModelEntity(mesh: .generateText(label, extrusionDepth: 0.3,
-                                                       font: .systemFont(ofSize: 4, weight: .bold)),
+            let text = ModelEntity(mesh: HubModelCache.shared.text(label, extrusionDepth: 0.3, size: 4, weight: .bold),
                                    materials: [materials[.houseRoof]])
             text.components.set(HubMaterialTag(key: .houseRoof))
             let bounds = text.visualBounds(relativeTo: nil)
@@ -805,8 +803,7 @@ struct HubSceneBuilder {
         panel.components.set(HubMaterialTag(key: .darkMetal))
         sign.addChild(panel)
         if let label = p.label {
-            let text = ModelEntity(mesh: .generateText(label, extrusionDepth: 0.05,
-                                                       font: .systemFont(ofSize: 1.1, weight: .semibold)),
+            let text = ModelEntity(mesh: HubModelCache.shared.text(label, extrusionDepth: 0.05, size: 1.1, weight: .semibold),
                                    materials: [materials[.lamp]])
             text.components.set(HubMaterialTag(key: .lamp))
             let bounds = text.visualBounds(relativeTo: nil)
@@ -1303,8 +1300,7 @@ struct HubSceneBuilder {
             // Beside the lead-in line, not on it.
             let right = SIMD3<Float>(fwd.z * -1, 0, fwd.x)
             let at = Self.f(stand.nose) - fwd * (len + 18) + right * 7
-            let mesh = MeshResource.generateText("\(stand.gate)", extrusionDepth: 0.02,
-                                                 font: .systemFont(ofSize: 6, weight: .heavy))
+            let mesh = HubModelCache.shared.text("\(stand.gate)", extrusionDepth: 0.02, size: 6, weight: .heavy)
             let text = ModelEntity(mesh: mesh, materials: [materials[.marking]])
             text.components.set(HubMaterialTag(key: .marking))
             let b = mesh.bounds
@@ -1552,8 +1548,7 @@ struct HubSceneBuilder {
 
     /// A text label for shop fronts and counters.
     private mutating func sign(_ text: String, at position: SIMD3<Float>, width: Float) {
-        let mesh = MeshResource.generateText(text, extrusionDepth: 0.04,
-                                             font: .systemFont(ofSize: 0.7, weight: .bold))
+        let mesh = HubModelCache.shared.text(text, extrusionDepth: 0.04, size: 0.7, weight: .bold)
         let label = ModelEntity(mesh: mesh, materials: [materials[.white]])
         label.components.set(HubMaterialTag(key: .white))
         let bounds = label.visualBounds(relativeTo: nil)

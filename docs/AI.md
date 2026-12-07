@@ -61,11 +61,23 @@ order per slot:
    maintenance as the fleet system books it — checks per condition lost,
    not the type's hourly rate, which had made the estimate ten times the
    ledger (AE-040, docs/FEE_ECONOMY_ESTIMATOR_AUDIT.md). Fare = ref ×
-   archetype factor.
-3. **Tune the network**: respond to >12% undercuts per archetype policy;
-   push frequency on >0.82 loads; trim on <0.35; close persistent losers.
-4. **Grow** (runway ≥ archetype threshold, fleet < cap 40): lease or buy
-   used per preference — by an outlay that leaves the archetype's
+   archetype factor. An airframe with nowhere to go — no hot route it can
+   serve and no scored market from where it stands — is returned or sold
+   (core-rivals audit RIV-03).
+3. **Tune the network**: crew or close a route left with no aircraft;
+   respond to >12% undercuts per archetype policy, comparing fares times
+   cabin yield as the demand engine does, and only ever by a cut; recover
+   a cut by at most 10% a decision toward the archetype fare (or its
+   answer to whoever is still cheapest) once the undercut is gone; push
+   frequency on >0.82 loads; trim on <0.35; close persistent losers.
+   Loads are the recent load factor (last and current month), not the
+   route's lifetime. The one trip above capacity that asks for another
+   airframe is held only while the airline can grow. A close refused
+   while a flight is airborne drops the route to one rotation and is
+   retried the next day.
+4. **Grow** (runway ≥ archetype threshold, a non-losing month, fleet <
+   cap 40): lease or buy used per preference — the cheapest type in the
+   archetype's categories that has a destination from home — by an outlay that leaves the archetype's
    threshold in the bank afterwards (AE-041, BUG-054: the conservative
    archetype spent six months of runway down to one in a slot and
    retrenched the next, closing the route it had just opened and selling

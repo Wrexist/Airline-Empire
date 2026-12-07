@@ -24,9 +24,13 @@ struct NewGameView: View {
     @State private var showsSeed = false
     @State private var showingImport = false
     @State private var importFailure: String?
-    // Loaded once on appear: content parsing and save-slot IO do not belong
-    // in the render pass.
+    // Loaded once, off the main actor: content parsing and save-slot IO do
+    // not belong in the render pass — and `onAppear` *is* the main actor,
+    // which is where the catalog used to be parsed despite this comment.
     @State private var catalog: ContentCatalog?
+    /// The catalog failed to load. The difficulty section used to show a
+    /// spinner forever; it says so instead (MGMT-26).
+    @State private var catalogFailed = false
     @State private var slots: [(slot: String, meta: SlotMeta?)] = []
     @FocusState private var nameFocused: Bool
     @Namespace private var airportSelection
@@ -76,8 +80,10 @@ struct NewGameView: View {
         }
         // Held while an import is read, checked and written off the main
         // actor; a large save takes long enough that a menu which kept
-        // answering taps would invite a second import over the first.
-        .allowsHitTesting(!controller.isImporting)
+        // answering taps would invite a second import over the first. The
+        // same for opening a saved airline, which now also decodes off the
+        // main actor (SHELL-04) instead of freezing the menu without a word.
+        .allowsHitTesting(!controller.isImporting && !controller.isLoading)
         .overlay {
             if controller.isImporting {
                 ProgressView("Importing campaign…")
@@ -86,6 +92,13 @@ struct NewGameView: View {
                     .padding(AETheme.spacingL)
                     .aeGlass(in: AETheme.cardShape)
                     .accessibilityIdentifier("ae-menu-importing")
+            } else if controller.isLoading {
+                ProgressView("Opening your airline…")
+                    .tint(.white)
+                    .foregroundStyle(.white)
+                    .padding(AETheme.spacingL)
+                    .aeGlass(in: AETheme.cardShape)
+                    .accessibilityIdentifier("ae-menu-loading")
             }
         }
         .environment(\.colorScheme, .dark)
@@ -129,8 +142,18 @@ struct NewGameView: View {
         } message: { message in
             Text(message)
         }
+        .task {
+            guard catalog == nil else { return }
+            do {
+                catalog = try await Task.detached(priority: .userInitiated) {
+                    try GameController.bundledCatalog()
+                }.value
+                catalogFailed = false
+            } catch {
+                catalogFailed = true
+            }
+        }
         .onAppear {
-            if catalog == nil { catalog = try? ContentCatalog.loadBundled() }
             slots = controller.availableSlots()
             if !entitlements.access.allowsScenario(scenario) {
                 scenario = defaultScenario
@@ -230,7 +253,8 @@ struct NewGameView: View {
                         Image(systemName: "globe.europe.africa")
                         Text("BUILD CONNECTIONS. LEAVE A LEGACY.").tracking(1)
                     }
-                    .font(.system(size: 9, weight: .medium))
+                    // Scales with Dynamic Type; a fixed 9 pt did not (MGMT-26).
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(.white.opacity(0.4))
                     .frame(maxWidth: .infinity)
                     .padding(.bottom, AETheme.spacingM)
@@ -525,6 +549,12 @@ struct NewGameView: View {
                 if let spec = catalog.scenarios[scenario] {
                     scenarioDetail(spec)
                 }
+            } else if catalogFailed {
+                Label("The game's content could not be loaded. Reinstalling the app usually fixes this.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 ProgressView().tint(.white)
                     .accessibilityLabel("Loading scenarios")
@@ -553,7 +583,7 @@ struct NewGameView: View {
                     .font(.subheadline.weight(isSelected ? .semibold : .regular))
                 if isLocked {
                     Image(systemName: "crown.fill")
-                        .font(.system(size: 9))
+                        .font(.caption2)
                         .foregroundStyle(AETheme.ember)
                 }
             }
@@ -648,6 +678,20 @@ struct NewGameView: View {
                         .foregroundStyle(.white)
                         .frame(minHeight: 44)
                         .accessibilityLabel("Seed number")
+                        // A pasted "12 345" or an over-long number used to
+                        // start a different world without a word, which
+                        // defeats sharing a seed (MGMT-24). Digits only, and
+                        // no more than always fit a 64-bit seed.
+                        .onChange(of: seedText) { _, text in
+                            let cleaned = Self.cleanedSeed(text)
+                            if cleaned != text { seedText = cleaned }
+                        }
+                    if !seedText.isEmpty && UInt64(seedText) == nil {
+                        Text("Not a valid seed: a random world will be used.")
+                            .font(.caption)
+                            .foregroundStyle(AETheme.caution)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Text("The same seed always grows the same world — share one for a challenge run.")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.55))
@@ -659,6 +703,12 @@ struct NewGameView: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+    }
+
+    /// Digits only, at most 19 of them: every 19-digit number is a valid
+    /// `UInt64`, so a cleaned seed always parses.
+    nonisolated static func cleanedSeed(_ text: String) -> String {
+        String(text.filter(\.isASCII).filter(\.isNumber).prefix(19))
     }
 
     // MARK: - Continue an existing airline
@@ -676,12 +726,14 @@ struct NewGameView: View {
                                 .font(.caption2.weight(.bold))
                                 .tracking(1.4)
                                 .foregroundStyle(AETheme.ember)
-                            Text(entry.meta?.airlineName ?? "Save \(entry.slot)")
+                            // A slot whose meta is unreadable used to show
+                            // "Save 3f2a9c…" — its UUID (CORE-10).
+                            Text(entry.meta?.airlineName ?? GameController.slotLabel(entry.slot))
                                 .font(.title3.weight(.semibold))
                                 .lineLimit(2)
                                 .foregroundStyle(.white)
                             if let meta = entry.meta {
-                                Text("\(meta.gameDateDescription) · \(GameController.slotLabel(entry.slot))")
+                                Text("\(Self.menuDate(meta)) · \(GameController.slotLabel(entry.slot))")
                                     .font(.caption)
                                     .foregroundStyle(.white.opacity(0.6))
                             }
@@ -702,6 +754,11 @@ struct NewGameView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityHint("Resumes this airline")
                 .accessibilityIdentifier("ae-menu-continue-\(entry.slot)")
+                // The context menu is a long press VoiceOver users rarely
+                // find; the same choice as a custom action (MGMT-25).
+                .accessibilityAction(named: "Delete this save") {
+                    pendingDeletion = entry.slot
+                }
                 .contextMenu {
                     Button("Delete this save", role: .destructive) {
                         pendingDeletion = entry.slot
@@ -709,6 +766,13 @@ struct NewGameView: View {
                 }
             }
         }
+    }
+
+    /// The saved game date as the rest of the game writes dates ("7 Apr
+    /// 2031", `Format.longDate`), not the stored `2031-04-07`.
+    nonisolated static func menuDate(_ meta: SlotMeta) -> String {
+        guard let day = meta.gameDay else { return meta.gameDateDescription }
+        return "\(day.day) \(Format.monthAbbreviation(day.month)) \(day.year)"
     }
 
     // MARK: - The one button that matters
@@ -833,34 +897,37 @@ struct HomeAirportPicker: View {
 
     private var rows: [AirportCode] {
         guard let catalog else { return [] }
-        let needle = search.uppercased()
+        return Self.filter(search, catalog: catalog)
+    }
+
+    /// The airports matching a search, case- and diacritic-insensitively:
+    /// "Sao Paulo" finds São Paulo and "malaga" Málaga (MGMT-23).
+    nonisolated static func filter(_ search: String, catalog: ContentCatalog) -> [AirportCode] {
+        let needle = search.trimmingCharacters(in: .whitespaces)
+        guard !needle.isEmpty else { return catalog.orderedAirportCodes }
         return catalog.orderedAirportCodes.filter { code in
-            guard needle.isEmpty else {
-                guard let spec = catalog.airport(code) else { return false }
-                return code.raw.uppercased().contains(needle)
-                    || spec.city.uppercased().contains(needle)
-                    || spec.country.uppercased().contains(needle)
-            }
-            return true
+            guard let spec = catalog.airport(code) else { return false }
+            return code.raw.localizedStandardContains(needle)
+                || spec.city.localizedStandardContains(needle)
+                || spec.country.localizedStandardContains(needle)
         }
     }
 }
 
 struct CuratedStart: Identifiable {
     let id: String
-    let title: String
     let city: String
     let blurb: String
     let home: AirportCode
 
     static let all: [CuratedStart] = [
-        CuratedStart(id: "safe", title: "Stockholm — Sjövik", city: "Stockholm",
+        CuratedStart(id: "safe", city: "Stockholm",
                      blurb: "A quiet Nordic market with loyal travellers, and room to make mistakes.",
                      home: "ARN"),
-        CuratedStart(id: "balanced", title: "Barcelona — Marisol", city: "Barcelona",
+        CuratedStart(id: "balanced", city: "Barcelona",
                      blurb: "Sun-belt tourism that swings hard with the season, and real competition when it does.",
                      home: "BCN"),
-        CuratedStart(id: "bold", title: "Singapore — Merlionport", city: "Singapore",
+        CuratedStart(id: "bold", city: "Singapore",
                      blurb: "A rich crossroads hub. Deep pockets fly here — and so do your rivals.",
                      home: "SIN"),
     ]

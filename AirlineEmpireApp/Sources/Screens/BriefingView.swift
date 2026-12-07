@@ -110,7 +110,7 @@ struct BriefingView: View {
                 // than to what they were reading. Pushing keeps one modal
                 // level, works the same on both idioms, and gives the list a
                 // full-height scroll — `SettingsView` already carries its own
-                // title, and its Done button pops instead of dismissing.
+                // title, and the system Back button pops it.
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink(value: DashboardRoute.settings) {
                         Label("Settings", systemImage: "gearshape")
@@ -417,11 +417,19 @@ struct BriefingView: View {
                              $0.isNegative ? StatTile.Trend.down : StatTile.Trend.up
                          } ?? .neutral)
             }
-            StatTile(label: "Fuel /t", value: Format.money(dashboard.fuelPricePerTon))
+            // The economy screen explains the fuel price alongside the
+            // index, so Fuel leads there too: it was the one inert tile in a
+            // grid that promises every number opens its explanation (MGMT-14).
             NavigationLink(value: DashboardRoute.economy) {
+                StatTile(label: "Fuel /t", value: Format.money(dashboard.fuelPricePerTon))
+            }
+            NavigationLink(value: DashboardRoute.economy) {
+                // 0.98..<1.02 is the band the economy screen calls "a normal
+                // year": no arrow there, rather than growth at exactly 1.00.
                 StatTile(label: "Economy",
                          value: Format.decimal(dashboard.economicIndex, places: 2),
-                         trend: dashboard.economicIndex >= 1 ? .up : .down)
+                         trend: (0.98..<1.02).contains(dashboard.economicIndex) ? .neutral
+                             : dashboard.economicIndex >= 1.02 ? .up : .down)
             }
         }
         .buttonStyle(.aePress)
@@ -534,29 +542,40 @@ struct UpcomingCard: View {
         var items: [Item] = []
         let now = snapshot.clock.now
 
+        // Deliveries and maintenance are released by FleetSystem at the
+        // first day boundary at or after their target, so they are counted
+        // in those boundaries. Dividing the minutes left by a day said
+        // "today" for a delivery that lands tomorrow night, and kept saying
+        // it after the target time had passed (MGMT-09).
+        func tickWhen(_ days: Int) -> String {
+            switch days {
+            case 0: "today"
+            case 1: "tomorrow"
+            default: "in \(Format.days(days))"
+            }
+        }
+
         for aircraft in snapshot.fleet(of: player.id) {
             guard case .ordered(let arrival) = aircraft.status else { continue }
-            let days = Int(max(0, arrival.rawMinutes - now.rawMinutes)
-                / GameCalendar.minutesPerDay)
+            let days = now.daysUntilDailyTick(of: arrival)
             let name = catalog?.aircraftType(aircraft.typeCode)
                 .map { "\($0.manufacturer) \($0.model)" } ?? "An aircraft"
             items.append(Item(id: "delivery-\(aircraft.id.raw)",
                               icon: "shippingbox.fill",
                               text: "\(name) is delivered",
-                              when: days == 0 ? "today" : "in \(Format.days(days))",
+                              when: tickWhen(days),
                               days: days))
         }
 
         for aircraft in snapshot.fleet(of: player.id) {
             guard case .inMaintenance(let until) = aircraft.status else { continue }
-            let days = Int(max(0, until.rawMinutes - now.rawMinutes)
-                / GameCalendar.minutesPerDay)
+            let days = now.daysUntilDailyTick(of: until)
             let name = catalog?.aircraftType(aircraft.typeCode)
                 .map { "\($0.manufacturer) \($0.model)" } ?? "An aircraft"
             items.append(Item(id: "maintenance-\(aircraft.id.raw)",
                               icon: "wrench.fill",
                               text: "\(name) is back from maintenance",
-                              when: days == 0 ? "today" : "in \(Format.days(days))",
+                              when: tickWhen(days),
                               days: days))
         }
 
@@ -634,8 +653,10 @@ struct DigestCard: View {
                     MoneyText(money: digest.netCashChange)
                         .font(.title3.weight(.semibold))
                 }
-                HStack(spacing: AETheme.spacingS) {
-                    AEBadge(text: "\(digest.flightsCompleted) flown",
+                // Wraps, and stacks at accessibility sizes, rather than
+                // squeezing two badges and the button into one line (MGMT-15).
+                AEChipRow {
+                    AEBadge(text: "\(Format.count(Int64(digest.flightsCompleted))) flown",
                             color: AETheme.positive, icon: "airplane")
                     if digest.flightsCancelled > 0 {
                         AEBadge(text: "\(digest.flightsCancelled) cancelled",
@@ -730,7 +751,7 @@ struct OnboardingCard: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("\(suggestion.origin.raw) → \(suggestion.destination.raw) · \(suggestion.destinationCity)")
                                         .font(.subheadline.weight(.medium))
-                                    Text("≈\(suggestion.expectedDailyPassengers) passengers/day for a typical service · \(suggestion.distanceKm) km · fares near \(Format.money(suggestion.referenceFare))")
+                                    Text("≈\(Format.count(Int64(suggestion.expectedDailyPassengers))) passengers/day for a typical service · \(Format.count(Int64(suggestion.distanceKm))) km · fares near \(Format.money(suggestion.referenceFare))")
                                         .font(.caption)
                                         .foregroundStyle(AETheme.mutedText)
                                 }
@@ -899,7 +920,7 @@ struct NextMovesCard: View {
                                     VStack(alignment: .leading, spacing: 8) {
                                         Text("\(market.origin.raw) → \(market.destination.raw) · \(market.destinationCity)")
                                             .font(.subheadline.weight(.medium))
-                                        Text("≈\(market.expectedDailyPassengers) passengers/day · \(market.distanceKm) km · \(market.incumbents == 0 ? "no competition yet" : "\(market.incumbents) rival\(market.incumbents == 1 ? "" : "s") already here")")
+                                        Text("≈\(Format.count(Int64(market.expectedDailyPassengers))) passengers/day · \(Format.count(Int64(market.distanceKm))) km · \(market.incumbents == 0 ? "no competition yet" : "\(market.incumbents) rival\(market.incumbents == 1 ? "" : "s") already here")")
                                             .font(.caption)
                                             .foregroundStyle(AETheme.mutedText)
                                         if let line = airframeLine(market) {
@@ -1046,6 +1067,9 @@ struct EventRow: View {
     /// Lets a flight event name its route and a strike name its airline —
     /// event payloads carry ids, and an id is not news.
     var snapshot: GameState? = nil
+    /// For aircraft names: the feed said "A20N delivered" while "Coming up"
+    /// said "Airbus A320neo is delivered" about the same airframe (MGMT-13).
+    @Environment(GameController.self) private var controller
 
     var body: some View {
         if let text = description {
@@ -1130,12 +1154,25 @@ struct EventRow: View {
                     .foregroundStyle(AETheme.mutedText)
                     .accessibilityHidden(true)
             }
-            Text(Format.clock(clockDate))
+            Text(timestamp)
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(AETheme.mutedText)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+
+    /// The clock alone for today's events; with the day for older ones. At
+    /// 4× or 16× fourteen lines span several days, and yesterday's 23:50
+    /// sorted above today's 00:10 read as the later of the two (MGMT-12).
+    private var timestamp: String {
+        let clock = Format.clock(clockDate)
+        guard let snapshot else { return clock }
+        let today = snapshot.clock.now.dayIndex
+        let day = event.at.dayIndex
+        if day == today { return clock }
+        if day == today - 1 { return "Yesterday \(clock)" }
+        return "\(Format.shortDate(clockDate)) \(clock)"
     }
 
     private var clockDate: GameDate {
@@ -1244,7 +1281,7 @@ struct EventRow: View {
         // is not dead yet (BUG-004 — this case rendered nothing at all).
         case .airlineEnteredAdministration(let id):
             id == player
-                ? "Your airline has entered administration — idle aircraft were sold to pay creditors"
+                ? Vocab.administrationFeedLine
                 : "\(Vocab.airlineName(id, state: snapshot)) has entered administration"
         case .airlineCollapsed(let id):
             id == player ? "Your airline has collapsed"
@@ -1260,7 +1297,10 @@ struct EventRow: View {
 
     private func aircraftName(_ id: AircraftID) -> String? {
         guard let snapshot, let aircraft = snapshot.aircraft[id] else { return nil }
-        return aircraft.typeCode.raw
+        // The same "Manufacturer Model" the Coming-up list uses; the type
+        // code only when the catalog has no entry for it.
+        return controller.catalog?.aircraftType(aircraft.typeCode)
+            .map { "\($0.manufacturer) \($0.model)" } ?? aircraft.typeCode.raw
     }
 
     private var icon: String {

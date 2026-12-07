@@ -29,7 +29,7 @@ struct OperationsView: View {
                         CompetitorsView()
                     }
                     hubLink(title: "Progression", icon: "chart.line.uptrend.xyaxis",
-                            subtitle: "Your era, capability programs and missions",
+                            subtitle: "Your era, capability programmes and missions",
                             badge: progressionBadge) {
                         ProgressionView()
                     }
@@ -67,7 +67,8 @@ struct OperationsView: View {
         // that walks the routes, fleet and asset valuation on every pass.
         if let dashboard = controller.dashboard {
             AEMetricStrip([
-                AEMetric("fuel per ton",
+                // "tonne", as the Economy screen's "Price per tonne" says it.
+                AEMetric("fuel per tonne",
                          Format.money(dashboard.fuelPricePerTon)),
                 AEMetric("economy",
                          Format.decimal(dashboard.economicIndex, places: 2),
@@ -123,6 +124,9 @@ struct OperationsView: View {
             return ("\(summary.contestedRoutes) contested", AETheme.caution)
         }
         let alive = summary.rivals.filter { $0.status == .active }.count
+        // Nothing to report is no badge: a muted "0 flying" was noise over a
+        // screen that says "No rivals" (APP-OPS-24).
+        guard alive > 0 else { return nil }
         return ("\(alive) flying", AETheme.mutedText)
     }
 
@@ -361,18 +365,25 @@ struct WorldEventsView: View {
                     let roundTrips = affected.reduce(0) { $0 + $1.dailyRoundTrips }
                     Text("\(affected.count) of your routes \(affected.count == 1 ? "is" : "are") in its path — \(roundTrips) round \(roundTrips == 1 ? "trip" : "trips") a day:")
                         .font(.subheadline.weight(.medium))
+                    // Shaped like the exposure card's links: the whole row
+                    // taps, not just its text, and the pair reads the way it
+                    // does there (APP-OPS-07).
                     ForEach(affected, id: \.id) { route in
                         NavigationLink(value: route.id) {
                             HStack {
-                                Text("\(route.origin.raw) – \(route.destination.raw)")
+                                Text(Vocab.pair(route.origin, route.destination))
                                     .font(.subheadline)
                                 Spacer()
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
                                     .foregroundStyle(AETheme.mutedText)
+                                    .accessibilityHidden(true)
                             }
                             .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.aePress)
+                        .accessibilityIdentifier("ae-event-route")
                     }
                 }
             }
@@ -397,16 +408,33 @@ struct WorldEventsView: View {
     }
 
     private func timing(_ event: WorldEvent, snapshot: GameState) -> String {
-        let now = snapshot.clock.now
-        let endDate = GameCalendar.date(at: event.endsAt, startYear: snapshot.meta.startYear)
-        if !event.hasStarted {
-            let days = Int(max(0, event.beginsAt.rawMinutes - now.rawMinutes)
-                / GameCalendar.minutesPerDay)
-            return days == 0 ? "Starts today" : "Starts in \(Format.days(days))"
+        Self.timingText(hasStarted: event.hasStarted, beginsAt: event.beginsAt,
+                        endsAt: event.endsAt, now: snapshot.clock.now,
+                        startYear: snapshot.meta.startYear)
+    }
+
+    /// Counted in calendar days, not floored durations (APP-OPS-04). At
+    /// 20:00 an event beginning at 06:00 tomorrow is ten hours away, which
+    /// the old arithmetic called "Starts today"; one ending in 47 hours said
+    /// "1 day left" beside an end date two days out. The day index is the
+    /// one the printed date comes from, so the two always agree.
+    static func timingText(hasStarted: Bool, beginsAt: SimTime, endsAt: SimTime,
+                           now: SimTime, startYear: Int) -> String {
+        if !hasStarted {
+            let days = Int(max(0, beginsAt.dayIndex - now.dayIndex))
+            switch days {
+            case 0: return "Starts today"
+            case 1: return "Starts tomorrow"
+            default: return "Starts in \(Format.days(days))"
+            }
         }
-        let days = Int(max(0, event.endsAt.rawMinutes - now.rawMinutes)
-            / GameCalendar.minutesPerDay)
-        return days == 0 ? "Ends today" : "Until \(Format.longDate(endDate)) · \(Format.days(days)) left"
+        let endDate = GameCalendar.date(at: endsAt, startYear: startYear)
+        let days = Int(max(0, endsAt.dayIndex - now.dayIndex))
+        switch days {
+        case 0: return "Ends today"
+        case 1: return "Until \(Format.longDate(endDate)) · ends tomorrow"
+        default: return "Until \(Format.longDate(endDate)) · \(Format.days(days)) left"
+        }
     }
 }
 
@@ -721,7 +749,9 @@ struct CompetitorsView: View {
                     }
                 }
                 if rival.status != .collapsed {
-                    HStack(spacing: AETheme.spacingS) {
+                    // A chip row, not a bare HStack: at accessibility sizes
+                    // three badges side by side wrapped mid-word (APP-OPS-20).
+                    AEChipRow {
                         AEBadge(text: "\(rival.fleet) aircraft", color: .secondary)
                         AEBadge(text: "\(rival.routes) \(rival.routes == 1 ? "route" : "routes")",
                                 color: .secondary)
@@ -880,7 +910,6 @@ struct EconomyDetailView: View {
 /// confirmations toggle (UIUX_FORENSIC_AUDIT UI-023).
 struct SettingsView: View {
     @Environment(GameController.self) private var controller
-    @Environment(\.dismiss) private var dismiss
     @State private var exportDocument: CampaignDocument?
     @State private var showingExport = false
     @State private var exportInProgress = false
@@ -905,7 +934,9 @@ struct SettingsView: View {
                     .foregroundStyle(AETheme.mutedText)
                 Toggle("Keep flying while away", isOn: $preferences.catchUpWhileAway)
                     .accessibilityIdentifier("ae-settings-catch-up")
-                Text("When you come back, the world catches up a little: a night away is about one game day, never more than a week. It stops early rather than let money trouble or a deadline happen without you.")
+                // The cap read from tuning, as the away report does, rather
+                // than "a week" typed here (MGMT-18).
+                Text("When you come back, the world catches up a little: a night away is about one game day, never more than \(Format.days(catchUpCapDays)). It stops early rather than let money trouble or a deadline happen without you.")
                     .font(.caption)
                     .foregroundStyle(AETheme.mutedText)
                 Toggle("Confirm destructive actions", isOn: $preferences.confirmDestructive)
@@ -944,7 +975,7 @@ struct SettingsView: View {
                                 .accessibilityValue(Format.percent(preferences.musicVolume))
                         }
                     }
-                    Text("Four slow beds that follow the airline's situation — planning, operating, and trouble. There is no melody and nothing repeats on a short cycle.")
+                    Text("Slow beds for the menu, planning, operating and trouble, following the airline's situation. There is no melody and nothing repeats on a short cycle.")
                         .font(.caption)
                         .foregroundStyle(AETheme.mutedText)
                     Toggle("World ambience", isOn: $preferences.ambience)
@@ -961,7 +992,8 @@ struct SettingsView: View {
                         .foregroundStyle(AETheme.mutedText)
                 }
                 if !controller.feedback.missingAssets.isEmpty {
-                    Text("\(controller.feedback.missingAssets.count) sounds are missing from this build and will play silently.")
+                    let missing = controller.feedback.missingAssets.count
+                    Text("\(Format.counted(missing, "sound is", "sounds are")) missing from this build and will play silently.")
                         .font(.caption)
                         .foregroundStyle(AETheme.caution)
                 }
@@ -973,14 +1005,12 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(AETheme.mutedText)
             }
-            .onChange(of: preferences.muteAll) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.masterVolume) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.sound) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.soundVolume) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.music) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.musicVolume) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.ambience) { _, _ in controller.audioSettingsChanged() }
-            .onChange(of: preferences.ambienceVolume) { _, _ in controller.audioSettingsChanged() }
+            // No audio `onChange` handlers here any more. They hung off this
+            // section, whose rows a List builds only when on screen, so a
+            // change made in Sound with Feel scrolled away never reached the
+            // audio engine — and fired twice when it was visible (MGMT-06).
+            // The preferences façade now applies every audio change itself
+            // (`GameController.mutateAudio`), wherever it is made from.
 
             Section("Your airline") {
                 NavigationLink("Passenger experience and reputation") { PassengerExperienceView() }
@@ -993,7 +1023,7 @@ struct SettingsView: View {
                 }
                 .disabled(controller.isSavingAndQuitting)
                 if case .failed(let reason) = controller.lastSaveOutcome {
-                    Text(reason + " Your game is still open. Free some device storage and try Save now again.")
+                    Text(reason + " Your game is still open.")
                         .font(.caption)
                         .foregroundStyle(AETheme.negative)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1016,7 +1046,7 @@ struct SettingsView: View {
                         .foregroundStyle(AETheme.caution)
                 }
                 if let failure = controller.quietSaveFailure {
-                    Text("The last automatic save did not complete: \(failure). Use Save now.")
+                    Text(failure)
                         .font(.caption)
                         .foregroundStyle(AETheme.negative)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1049,11 +1079,16 @@ struct SettingsView: View {
             get: { exportFailure != nil }, set: { if !$0 { exportFailure = nil } })) {
             Button("OK", role: .cancel) { exportFailure = nil }
         } message: { Text(exportFailure ?? "") }
+        // No Done button: Settings is only ever pushed (from the briefing),
+        // and a Done beside the system Back button did the same thing twice
+        // (MGMT-28).
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { dismiss() }
-            }
-        }
+    }
+
+    /// The longest catch-up, from the loaded tuning; the shipped default
+    /// before a catalog is loaded.
+    private var catchUpCapDays: Int {
+        controller.catalog?.tuning.offline.capGameDays
+            ?? OfflineCatchUpTuning.standard.capGameDays
     }
 }

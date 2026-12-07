@@ -290,6 +290,12 @@ public struct ProgressionTuning: Equatable, Codable, Sendable {
     /// the invitation worth answering without letting big-capacity booms
     /// swamp a month.
     public let boomRushRewardFloor: Money
+    /// The most a boom rush can pay. Its target is a share of the seats the
+    /// player already sells in the region, and its reward $/pax of that
+    /// target, so the reward grew with the network: four narrowbody routes
+    /// were offered $6.2M — most of a month's ticket revenue — for flying
+    /// roughly as they already did. A few times the floor keeps it a bonus.
+    public let boomRushRewardCap: Money
 
     public init(capabilityCost: Money, capabilityDurationDays: Int,
                 maxActivePrograms: Int, regionalProfitableRoutes: Int,
@@ -298,7 +304,8 @@ public struct ProgressionTuning: Equatable, Codable, Sendable {
                 valueLegendThreshold: Double, valueLegendDays: Int,
                 weatherProofFlights: Int64, weatherProofCompletionRate: Double,
                 boomRushTargetFactor: Double, boomRushRewardPerPax: Money,
-                boomRushRewardFloor: Money = Money.dollars(250_000)) {
+                boomRushRewardFloor: Money = Money.dollars(250_000),
+                boomRushRewardCap: Money = Money.dollars(1_000_000)) {
         self.capabilityCost = capabilityCost
         self.capabilityDurationDays = capabilityDurationDays
         self.maxActivePrograms = maxActivePrograms
@@ -315,6 +322,7 @@ public struct ProgressionTuning: Equatable, Codable, Sendable {
         self.boomRushTargetFactor = boomRushTargetFactor
         self.boomRushRewardPerPax = boomRushRewardPerPax
         self.boomRushRewardFloor = boomRushRewardFloor
+        self.boomRushRewardCap = max(boomRushRewardCap, boomRushRewardFloor)
     }
 
     public static let standard = ProgressionTuning(
@@ -325,7 +333,8 @@ public struct ProgressionTuning: Equatable, Codable, Sendable {
         valueLegendThreshold: 0.8, valueLegendDays: 90,
         weatherProofFlights: 500, weatherProofCompletionRate: 0.97,
         boomRushTargetFactor: 0.6, boomRushRewardPerPax: Money.dollars(40),
-        boomRushRewardFloor: Money.dollars(250_000))
+        boomRushRewardFloor: Money.dollars(250_000),
+        boomRushRewardCap: Money.dollars(1_000_000))
 }
 
 extension GameState {

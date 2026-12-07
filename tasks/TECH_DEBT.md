@@ -813,6 +813,20 @@ noise. The threshold was **not** widened. See AE-044 final report §10 and
 ## TD-034 — One test is half the Core suite's CI time, and no guard fits it
 **Status:** RESOLVED (2026-10-19, `claude/feat-hub-moments`) — the ten-year test runs in its own parallel `core-decade` job (~15.5 min), unconditional, so release validation still requires it; the main Core suite skips it.
 
+**Residual, fixed 2026-12 (audit CI-04).** Moving one test was half the fix.
+Main run 39184220556's Core step still took **1,513 s** of a 45-minute cap:
+its tail was `LateGameTests.aDecadeIsDeterministic` (1,513 s, two ten-year
+worlds, no time limit at all) and `BalanceTests.archetypeParityAndSanity`
+(1,179 s against 30 minutes), while one-second tests finished at 741 s,
+starved. Both now run in `core-decade` too, after the decade and beside each
+other ("Long determinism and balance tests"), and the Core job skips them;
+`aDecadeIsDeterministic` gained the decade's 40-minute limit; `core-decade`'s
+timeout went from 55 to 75 minutes. Still unconditional, so still a release
+gate. Check after the first runs: the Core step's "Test run with N tests
+passed after" should sit well under ~600 s. Not changed: `launch-safety.yml`'s
+`core` job still runs the whole suite in one batch (release configuration,
+which is faster); a release reaches this split through `ci.yml`.
+
 **Symptom.** MEASURED (AE-044, each test run alone on the session container,
 sequentially, so contention could not distort the number):
 

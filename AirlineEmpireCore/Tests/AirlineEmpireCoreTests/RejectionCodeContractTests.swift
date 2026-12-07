@@ -230,7 +230,7 @@ struct RejectionCodeContractTests {
         let mapped: Set<String> = [
             "airline.badName", "airline.nameTaken",
             "finance.insufficientFunds", "finance.overLeveraged",
-            "finance.tooManyLoans",
+            "finance.tooManyLoans", "finance.noSuchLoan",
             "fleet.alreadyAssigned", "fleet.assigned", "fleet.badLeaseTerm",
             "fleet.badUsedAge", "fleet.cannotSellLeased", "fleet.inFlight",
             "fleet.insufficientFunds", "fleet.notAssigned", "fleet.notDelivered",
@@ -241,7 +241,9 @@ struct RejectionCodeContractTests {
             "route.badFrequency", "route.badPrice", "route.beyondRange",
             "route.duplicate", "route.flightsAirborne", "route.noSlots",
             "route.runwayTooSmall", "route.sameAirport", "route.tooLongForDay",
-            "route.tooShort",
+            "route.tooShort", "route.unreachableFromLocation",
+            // Cash refusals from the refit and airport-investment commands.
+            "aircraft.refitFunds", "airport.insufficientFunds",
         ]
         // The three that were wrong. Named explicitly so that anyone
         // reintroducing them meets this test rather than a silent no-op.

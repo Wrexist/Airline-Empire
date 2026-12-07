@@ -52,6 +52,13 @@ struct FinanceContent: View {
                     if let solvency {
                         SolvencyBanner(model: solvency)
                     }
+                    // The one-time rescue offer, where the banner's advice
+                    // ("…or borrow") and the away report send the player. It
+                    // was only on the Briefing sheet, so a player who came
+                    // here borrowed at an ordinary rate, was usually refused,
+                    // and the offer lapsed at administration unseen
+                    // (MGMT-05). The card hides itself when Core has no offer.
+                    RescueOfferCard()
                     topLine(model)
                     // Three questions, in the order an operator asks them:
                     // is the airline earning, where did the cash go, and what
@@ -416,23 +423,44 @@ struct FinanceContent: View {
                 AESectionHeader(text: "How long the money lasts",
                                 systemImage: "hourglass")
                 if let solvency {
-                    if let months = solvency.monthsOfRunway {
+                    // Core names the reason there is no figure. Guessing it
+                    // here sent an overdrawn, loss-making airline to the
+                    // green "made money" branch (MGMT-01).
+                    switch solvency.runway {
+                    case .months(let months):
                         HStack {
                             Text("At last month's burn")
                             Spacer()
-                            Text("\(Format.decimal(months, places: 1)) months")
+                            Text(Format.months(months))
                                 .monospacedDigit()
                                 .foregroundStyle(months < 3 ? AETheme.negative
                                                  : months < 6 ? AETheme.caution
                                                  : AETheme.positive)
                         }
                         .font(.subheadline)
-                    } else if model.monthlySeries.isEmpty {
+                    case .overdrawn:
+                        VStack(alignment: .leading, spacing: AETheme.spacingXS) {
+                            Label(solvency.cash.isNegative
+                                      ? "Overdrawn: no runway left"
+                                      : "Out of cash: no runway left",
+                                  systemImage: "exclamationmark.octagon")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AETheme.negative)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(solvency.lastMonthNet.map { !$0.isNegative } ?? false
+                                     ? "Last month made money, so the balance can recover, but every cost from here adds to the overdraft until it does."
+                                     : "Every cost from here adds to the overdraft. Cut what loses money, or raise cash by selling or returning aircraft.")
+                                .font(.caption)
+                                .foregroundStyle(AETheme.mutedText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                    case .noHistory:
                         Text("No month has closed yet, so there is nothing to forecast from. The first statement lands at the end of the month.")
                             .font(.subheadline)
                             .foregroundStyle(AETheme.mutedText)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else {
+                    case .profitable:
                         Label("Last month made money — there is no burn to run out of.",
                               systemImage: "checkmark.circle")
                             .font(.subheadline)
@@ -633,7 +661,7 @@ struct FinanceContent: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(Format.money(loan.principalRemaining))
                         .font(.subheadline.weight(.medium))
-                    Text("\(Format.decimal(Double(loan.annualRateBasisPoints) / 100, places: 1))% · \(loan.monthsRemaining) \(loan.monthsRemaining == 1 ? "month" : "months") · \(Format.money(loan.monthlyPayment))/mo")
+                    Text("\(Format.rate(basisPoints: loan.annualRateBasisPoints)) · \(loan.monthsRemaining) \(loan.monthsRemaining == 1 ? "month" : "months") · \(Format.money(loan.monthlyPayment))/mo")
                         .font(.caption)
                         .foregroundStyle(AETheme.mutedText)
                 }
@@ -661,23 +689,24 @@ struct FinanceContent: View {
         }
     }
 
-    /// Whether paying off `loan` would be accepted now. Resolved by value,
-    /// like `repay`, because the command addresses loans by index.
+    /// Whether paying off `loan` would be accepted now, asked with the same
+    /// command `repay` sends.
     private func payoffRefusal(_ loan: Loan, player: AirlineID) -> CommandRejection? {
-        guard let index = controller.snapshot?.airlines[player]?.loans.firstIndex(of: loan)
-        else { return nil }
-        return controller.precheck(RepayLoanCommand(airline: player, loanIndex: index))
+        guard let current = controller.snapshot?.airlines[player]?.loans else { return nil }
+        return controller.precheck(RepayLoanCommand(airline: player, loan: loan, in: current))
     }
 
-    /// `RepayLoanCommand` addresses a loan **by array index**, and the index
-    /// a row was rendered with can be stale by the time it is tapped — the
-    /// simulation retires loans on its own schedule. Resolving the index from
-    /// the current snapshot at tap time means the worst case is a no-op rather
-    /// than paying off somebody else's loan (UIUX_FORENSIC_AUDIT UI-021).
+    /// The loan's position in the list a row was rendered from can be stale
+    /// by the time it is tapped — the simulation retires loans on its own
+    /// schedule and a rescue appends one (UIUX_FORENSIC_AUDIT UI-021,
+    /// CORESIM-07). The command pins the loan by its drawdown time as well
+    /// as its current position, so Core pays off this loan or refuses
+    /// (`finance.noSuchLoan`) — never a different one. That also survives a
+    /// monthly payment changing the loan's value between render and tap,
+    /// which a by-value lookup here did not.
     private func repay(_ loan: Loan, player: AirlineID) {
-        guard let current = controller.snapshot?.airlines[player]?.loans,
-              let index = current.firstIndex(of: loan) else { return }
-        controller.submit(RepayLoanCommand(airline: player, loanIndex: index))
+        guard let current = controller.snapshot?.airlines[player]?.loans else { return }
+        controller.submit(RepayLoanCommand(airline: player, loan: loan, in: current))
     }
 }
 
@@ -712,6 +741,11 @@ struct LoanSheet: View {
                 .aePageInsets()
             }
             .aeScreenBackground()
+            // A refusal is about the amount and term it was given. Left in
+            // place after the sliders move, it sat under a quote that would
+            // now be accepted (MGMT-17).
+            .onChange(of: amountMillions) { _, _ in rejection = nil }
+            .onChange(of: termMonths) { _, _ in rejection = nil }
             .navigationTitle("Borrow")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -761,7 +795,7 @@ struct LoanSheet: View {
                         .monospacedDigit()
                 }
                 Divider()
-                LabeledContent("Offered rate", value: "\(Format.decimal(Double(rate) / 100, places: 1))%")
+                LabeledContent("Offered rate", value: Format.rate(basisPoints: rate))
                 LabeledContent("Total repaid", value: Format.money(total))
                 LabeledContent("Interest over the term", value: Format.money(total - amount))
                 LabeledContent("Leverage after", value: Format.percent(ratio))

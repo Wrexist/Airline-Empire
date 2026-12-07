@@ -383,7 +383,8 @@ extension GameState {
             // Costs are stored positive and summed positive: a screen showing
             // "costs" wants a magnitude, not a negative number to re-sign.
             costs = costs + Money(cents: economics.fuelCents
-                                  + economics.feesCents + economics.crewCents)
+                                  + economics.feesCents + economics.crewCents
+                                  + economics.serviceCents)
             if profit.isNegative {
                 losing += 1
             } else if profit.cents > 0 {

@@ -127,7 +127,11 @@ struct RootView: View {
             // modal raised a beat after the moment lands under whatever the
             // player is tapping by then — the delayed version was measured
             // swallowing a tap on the time controls (CI run 36146835502).
-            entitlements.offerOnFirstRunIfDue()
+            //
+            // In a task because the offer waits for any entitlement refresh
+            // already in flight (MON-02): a hop onto the main actor, not a
+            // delay.
+            Task { await entitlements.offerOnFirstRunIfDue() }
         }
     }
 
@@ -270,6 +274,12 @@ struct GameShell: View {
             if #available(iOS 18.0, *) {
                 HubScreen(airport: request.airport)
                     .environment(controller)
+            } else {
+                // The hub needs iOS 18 and the app runs on 17. `openHub`
+                // refuses there, but a cover that rose anyway would be blank
+                // and have no way out, so it closes itself (HUB-08).
+                Color.clear
+                    .onAppear { controller.hubRequest = nil }
             }
         }
         // UI tests open the player's home hub directly: `-AEUITestOpenHub`.
@@ -329,6 +339,7 @@ struct GameShell: View {
                 EraCeilingBar()
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { SaveHealthBanner() }
         .aeAnimation(AEMotion.content, value: controller.isBeyondEraCeiling)
         // A save the player asked for must say whether it worked (UI-012).
         .alert("Save", isPresented: saveOutcomePresented,

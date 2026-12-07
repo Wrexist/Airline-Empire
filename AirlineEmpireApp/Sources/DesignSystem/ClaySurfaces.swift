@@ -148,6 +148,12 @@ struct AEActionSurface: ViewModifier {
     let role: AEButtonRole
     var expandedLabel = false
 
+    /// The destructive capsule's wash. Its label is `AETheme.negative` on
+    /// this fill, and at 8% over the light card that measured 4.18:1, under
+    /// the 4.5:1 its 15-pt text needs (audit DS-04). The rim carries the
+    /// shape. `ThemeContrastTests` reads this constant to pin the pair.
+    static let destructiveWash: Double = 0.04
+
     @ViewBuilder
     func body(content: Content) -> some View {
         switch role {
@@ -160,7 +166,7 @@ struct AEActionSurface: ViewModifier {
         case .secondary:
             content.aeGlass(in: Capsule(), tint: AETheme.accent.opacity(0.10), interactive: true)
         case .destructive:
-            content.background(AETheme.negative.opacity(0.08), in: Capsule())
+            content.background(AETheme.negative.opacity(Self.destructiveWash), in: Capsule())
                 .overlay(Capsule().strokeBorder(AETheme.negative.opacity(0.3), lineWidth: 1))
         case .tertiary:
             content

@@ -1,6 +1,35 @@
 import AVFoundation
 import AirlineEmpireCore
 
+/// What `Feedback` needs from the thing that makes noise.
+///
+/// A seam, so the facade's own bookkeeping — what it believes is sounding,
+/// and when it asks again — can be tested without audio hardware
+/// (`FeedbackFacadeTests`). `AudioEngine` is the only real conformer.
+@MainActor
+protocol AudioOutput: AnyObject {
+    var isRunning: Bool { get }
+    var unavailable: Set<AudioCue> { get }
+    var onSystemRestart: (@MainActor () -> Void)? { get set }
+    func prepare() async
+    func suspend()
+    func resume()
+    func play(_ cue: AudioCue, gain: Float)
+    /// Whether the bed is now the one asked for. False when the engine could
+    /// not take the call; the caller must ask again rather than remember it.
+    @discardableResult
+    func startAmbience(_ cue: AudioCue, gain: Float) -> Bool
+    func stopAmbience()
+    /// Whether the request was carried out — the same contract as
+    /// `startAmbience`.
+    @discardableResult
+    func setMusic(_ track: String?, gain: Float, fade: Double) -> Bool
+    func stopMusic()
+    func setActive(_ active: Bool)
+    func stopEffects()
+    func stopAll()
+}
+
 /// The thing that actually makes noise (docs/AUDIO_ARCHITECTURE.md §4).
 ///
 /// One `AVAudioEngine`, three mixers, a fixed pool of player nodes, and every
@@ -23,7 +52,7 @@ import AirlineEmpireCore
 /// ring/silent switch — which is the behaviour anyone would expect from a
 /// game and the opposite of what `.playback` would do.
 @MainActor
-final class AudioEngine {
+final class AudioEngine: AudioOutput {
 
     /// Volume trims per category, applied on top of the player's settings.
     /// This is where the mix is balanced: assets are mastered to their own
@@ -84,6 +113,13 @@ final class AudioEngine {
     /// The game goes quiet until the next launch rather than crashing.
     private var servicesLost = false
     private var observers: [NSObjectProtocol] = []
+    /// True while `prepare` waits for the decode, so a second scene-phase
+    /// change in that window does not build the graph twice.
+    private var isPreparing = false
+    /// Bumped by everything that asks the engine to stop. `prepare` reads it
+    /// across its one suspension: a player who left while the buffers were
+    /// decoding must not have the engine start behind them.
+    private var stopRequests = 0
 
     /// Called after the system stopped the engine and it was started again —
     /// a route change (AirPods in or out), or an interruption that ended.
@@ -110,14 +146,37 @@ final class AudioEngine {
 
     // MARK: - Lifecycle
 
-    /// Builds the graph and decodes every one-shot. Called once, off the
-    /// first frame — decoding fifty short files is milliseconds, but it is
-    /// still not work to do while the player is waiting for a screen.
-    func prepare() {
-        guard !canStartNodes, !servicesLost else { return }
+    /// Builds the graph and decodes every one-shot. Called at every return to
+    /// `.active`; after the first time it only restarts a stopped engine.
+    ///
+    /// The decode runs off the main actor. It is about sixty files and
+    /// nearly ten megabytes of PCM, each sample scaled by its category trim,
+    /// and it used to run on the first interactive frames after launch —
+    /// a visible hitch on an older phone (SHELL-10). The graph is still wired
+    /// here, on the main actor, from the decoded buffers.
+    func prepare() async {
+        guard !canStartNodes, !servicesLost, !isPreparing else { return }
         if graphPrepared { resume(); return }
         guard configureSession() else { return }
         observeAudioSystem()
+
+        isPreparing = true
+        defer { isPreparing = false }
+        let stopsBefore = stopRequests
+        let requests = AudioCue.allCases.map {
+            (cue: $0, name: $0.assetName, trim: Self.categoryTrim[$0.category] ?? 1)
+        }
+        var names: [String] = []
+        for state in MusicState.allCases {
+            if let name = MusicDirector.asset(for: state), !names.contains(name) {
+                names.append(name)
+            }
+        }
+        let musicNames = names
+        let decoded = await Task.detached(priority: .userInitiated) {
+            AudioEngine.decode(cues: requests, music: musicNames)
+        }.value
+        guard !graphPrepared, !servicesLost else { return }
 
         // Buffers first, deliberately. A player node's output connection has
         // a format, and `scheduleBuffer` with a buffer that does not match it
@@ -129,13 +188,8 @@ final class AudioEngine {
         //
         // `scripts/audio/check-assets.py` enforces that all 52 share one
         // format, which is what makes "any buffer's format" a safe choice.
-        for cue in AudioCue.allCases {
-            if let buffer = loadBuffer(cue) {
-                buffers[cue] = buffer
-            } else {
-                unavailable.insert(cue)
-            }
-        }
+        buffers = decoded.cues
+        unavailable = decoded.missingCues
         guard let voiceFormat = buffers.first(where: { !$0.key.isLoop })?
             .value.format else {
             // No effect assets loaded at all. The graph would have nothing to
@@ -163,15 +217,8 @@ final class AudioEngine {
         // Music beds are addressed by name rather than by cue, and they run
         // at half the rate (see docs/AUDIO_ASSET_MANIFEST.md §3), so each deck
         // is wired to the format of the bed it will actually carry.
-        for state in MusicState.allCases {
-            guard let name = MusicDirector.asset(for: state),
-                  musicBuffers[name] == nil else { continue }
-            if let buffer = loadBuffer(named: name) {
-                musicBuffers[name] = buffer
-            } else {
-                missingMusic.insert(name)
-            }
-        }
+        musicBuffers = decoded.music
+        missingMusic = decoded.missingMusic
         if let musicFormat = musicBuffers.values.first?.format {
             for _ in 0..<2 {
                 let deck = AVAudioPlayerNode()
@@ -182,6 +229,14 @@ final class AudioEngine {
         }
 
         graphPrepared = true
+        // Left (or muted) while decoding: the graph is ready for the next
+        // `.active`, which resumes it, but nothing starts now — and the
+        // session activated above is handed back, as `suspend` would have.
+        guard stopRequests == stopsBefore else {
+            try? AVAudioSession.sharedInstance().setActive(false,
+                                                           options: .notifyOthersOnDeactivation)
+            return
+        }
         do {
             try engine.start()
             for voice in voices { voice.play() }
@@ -198,6 +253,7 @@ final class AudioEngine {
     /// backgrounded game is not holding an audio route open (§28).
     func suspend() {
         wantsRunning = false
+        stopRequests &+= 1
         guard isRunning else { return }
         stopAmbience()
         stopMusic()
@@ -305,13 +361,45 @@ final class AudioEngine {
         }
     }
 
-    private func loadBuffer(_ cue: AudioCue) -> AVAudioPCMBuffer? {
-        guard let buffer = loadBuffer(named: cue.assetName) else { return nil }
-        applyCategoryTrim(to: buffer, cue: cue)
-        return buffer
+    /// Every buffer `prepare` needs, decoded and trimmed.
+    ///
+    /// `@unchecked Sendable` because `AVAudioPCMBuffer` is not Sendable. The
+    /// hand-over is safe all the same: the buffers are created inside the
+    /// detached decode, which never touches them again once it returns, and
+    /// from then on only the main actor does.
+    private struct DecodedAssets: @unchecked Sendable {
+        var cues: [AudioCue: AVAudioPCMBuffer] = [:]
+        var missingCues: Set<AudioCue> = []
+        var music: [String: AVAudioPCMBuffer] = [:]
+        var missingMusic: Set<String> = []
     }
 
-    private func loadBuffer(named name: String) -> AVAudioPCMBuffer? {
+    /// The decode itself. Nonisolated, and touching nothing but its
+    /// arguments and the bundle, so it can run off the main actor.
+    nonisolated private static func decode(
+        cues: [(cue: AudioCue, name: String, trim: Float)],
+        music: [String]
+    ) -> DecodedAssets {
+        var assets = DecodedAssets()
+        for request in cues {
+            if let buffer = loadBuffer(named: request.name) {
+                applyCategoryTrim(request.trim, to: buffer)
+                assets.cues[request.cue] = buffer
+            } else {
+                assets.missingCues.insert(request.cue)
+            }
+        }
+        for name in music {
+            if let buffer = loadBuffer(named: name) {
+                assets.music[name] = buffer
+            } else {
+                assets.missingMusic.insert(name)
+            }
+        }
+        return assets
+    }
+
+    nonisolated private static func loadBuffer(named name: String) -> AVAudioPCMBuffer? {
         guard let url = Bundle.main.url(forResource: name,
                                         withExtension: "wav"),
               let file = try? AVAudioFile(forReading: url),
@@ -340,8 +428,7 @@ final class AudioEngine {
     /// the player's master setting (uniform across every sound at any
     /// instant, so re-levelling a sounding node is harmless), and a play
     /// costs one `scheduleBuffer` and nothing else.
-    private func applyCategoryTrim(to buffer: AVAudioPCMBuffer, cue: AudioCue) {
-        let trim = Self.categoryTrim[cue.category] ?? 1
+    nonisolated private static func applyCategoryTrim(_ trim: Float, to buffer: AVAudioPCMBuffer) {
         guard trim != 1, let channels = buffer.floatChannelData else { return }
         let frames = Int(buffer.frameLength)
         for channel in 0..<Int(buffer.format.channelCount) {
@@ -377,11 +464,12 @@ final class AudioEngine {
     /// Starts (or swaps to) a looping bed. Asking for the bed that is already
     /// playing is a no-op, which is what stops two copies stacking every time
     /// a view reappears (tasks/BUGS.md BUG-014).
-    func startAmbience(_ cue: AudioCue, gain: Float) {
-        guard canStartNodes, cue.isLoop, let buffer = buffers[cue] else { return }
+    @discardableResult
+    func startAmbience(_ cue: AudioCue, gain: Float) -> Bool {
+        guard canStartNodes, cue.isLoop, let buffer = buffers[cue] else { return false }
         guard ambienceCue != cue else {
             ambienceMixer.outputVolume = min(1, max(0, gain))
-            return
+            return true
         }
         stopAmbience()
         let node = AVAudioPlayerNode()
@@ -393,6 +481,7 @@ final class AudioEngine {
         node.play()
         ambienceNode = node
         ambienceCue = cue
+        return true
     }
 
     func setAmbienceGain(_ gain: Float) {
@@ -418,8 +507,9 @@ final class AudioEngine {
     /// is what makes it safe to call from an observation that fires on every
     /// snapshot, which is exactly how a music system ends up with four copies
     /// of the same bed running at once.
-    func setMusic(_ track: String?, gain: Float, fade: Double) {
-        guard canStartNodes, !musicDecks.isEmpty else { return }
+    @discardableResult
+    func setMusic(_ track: String?, gain: Float, fade: Double) -> Bool {
+        guard canStartNodes, !musicDecks.isEmpty else { return false }
         musicTarget = min(1, max(0, gain))
 
         guard track != musicTrack else {
@@ -433,7 +523,7 @@ final class AudioEngine {
             // volume (tasks/BUGS.md BUG-018). A running fade already reads
             // `musicTarget` for itself.
             if musicFade == nil { musicMixer.outputVolume = musicTarget }
-            return
+            return true
         }
         musicTrack = track
 
@@ -447,7 +537,7 @@ final class AudioEngine {
                 outgoing.stop()
                 self?.musicFade = nil
             }
-            return
+            return true
         }
 
         activeDeck = (activeDeck + 1) % musicDecks.count
@@ -466,6 +556,7 @@ final class AudioEngine {
             guard !Task.isCancelled else { return }
             self?.musicFade = nil
         }
+        return true
     }
 
     /// Equal-power crossfade over `seconds`, stepped at 20 Hz.
@@ -529,6 +620,7 @@ final class AudioEngine {
             }
         } else {
             wantsRunning = false
+            stopRequests &+= 1
             guard engine.isRunning else { return }
             stopAmbience()
             stopMusic()

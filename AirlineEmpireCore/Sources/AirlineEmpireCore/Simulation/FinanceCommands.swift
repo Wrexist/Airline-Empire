@@ -62,26 +62,66 @@ public struct TakeLoanCommand: Command, Equatable {
     }
 }
 
-/// Early full payoff of one loan (index into the airline's loan list).
+/// Early full payoff of one loan.
+///
+/// `loanIndex` alone addresses the loan by its position in the airline's
+/// list, and positions shift under it: loan service drops paid-off loans and
+/// a rescue appends one, so an index drawn from an older snapshot could pay
+/// off a different — possibly larger — loan. `loanTakenAt`, when given, pins
+/// the loan the player chose by its drawdown time: the index is used only
+/// while it still points at that loan, and the command is refused with
+/// `finance.noSuchLoan` once it is gone. The index-only form still decodes
+/// and applies as before, for logged commands and older callers.
 public struct RepayLoanCommand: Command, Equatable {
     public static let name = "repayLoan"
 
     public let airline: AirlineID
     public let loanIndex: Int
+    public let loanTakenAt: SimTime?
 
-    public init(airline: AirlineID, loanIndex: Int) {
+    public init(airline: AirlineID, loanIndex: Int, loanTakenAt: SimTime? = nil) {
         self.airline = airline
         self.loanIndex = loanIndex
+        self.loanTakenAt = loanTakenAt
+    }
+
+    /// Addresses `loan` by its drawdown time, at its current position in
+    /// `loans`. `loan` may be a stale copy (a monthly payment changed it
+    /// while a confirmation stayed open), so when it is no longer in `loans`
+    /// as given, the one loan drawn at its time is used — and when two were
+    /// drawn in the same tick there is no telling which, so the index is left
+    /// invalid and the command refuses rather than repaying the other one.
+    public init(airline: AirlineID, loan: Loan, in loans: [Loan]) {
+        let sameTime = loans.indices.filter { loans[$0].takenAt == loan.takenAt }
+        let index = loans.firstIndex(of: loan)
+            ?? (sameTime.count == 1 ? sameTime[0] : -1)
+        self.init(airline: airline, loanIndex: index, loanTakenAt: loan.takenAt)
+    }
+
+    /// The position of the loan this command means in `loans`, or nil.
+    ///
+    /// Loans drawn in the same tick share `takenAt`, so the time alone names
+    /// one only when it is unique; otherwise the index must still point at a
+    /// loan of that time, or the command is refused.
+    func resolvedIndex(in loans: [Loan]) -> Int? {
+        guard let takenAt = loanTakenAt else {
+            return loans.indices.contains(loanIndex) ? loanIndex : nil
+        }
+        if loans.indices.contains(loanIndex), loans[loanIndex].takenAt == takenAt {
+            return loanIndex
+        }
+        let sameTime = loans.indices.filter { loans[$0].takenAt == takenAt }
+        return sameTime.count == 1 ? sameTime[0] : nil
     }
 
     public func validate(state: GameState, catalog: ContentCatalog) -> CommandRejection? {
-        guard let borrower = state.airlines[airline] else {
+        guard let borrower = state.airlines[airline], borrower.status == .active else {
             return CommandRejection(code: "finance.unknownAirline", message: "Unknown airline")
         }
-        guard borrower.loans.indices.contains(loanIndex) else {
+        guard let index = resolvedIndex(in: borrower.loans) else {
             return CommandRejection(code: "finance.noSuchLoan", message: "No such loan")
         }
-        let loan = borrower.loans[loanIndex]
+        let loan = borrower.loans[index]
         let owed = loan.principalRemaining
             + loan.accruedInterest(at: state.clock.now, startYear: state.meta.startYear)
         if state.ledger.balance(of: airline) < owed {
@@ -93,7 +133,7 @@ public struct RepayLoanCommand: Command, Equatable {
 
     public func apply(state: inout GameState, context: SimContext) {
         var borrower = state.airlines[airline]!
-        let loan = borrower.loans.remove(at: loanIndex)
+        let loan = borrower.loans.remove(at: resolvedIndex(in: borrower.loans)!)
         state.airlines[airline] = borrower
         // The days since the last month boundary are owed at payoff: loan
         // service only charges interest at a boundary, so a loan drawn and

@@ -5,8 +5,9 @@ import AirlineEmpireCore
 /// UI-005).
 ///
 /// `SolvencySystem` has always run a daily countdown: below the overdraft
-/// floor for `administrationGraceDays` and the airline is restructured — fleet
-/// fire-sold, reputation scarred, creditors paid a haircut. None of that was
+/// floor for `administrationGraceDays` and the airline is restructured — leases
+/// returned and aircraft fire-sold (idle ones first, then the weakest routes'),
+/// reputation scarred, creditors paid a haircut. None of that was
 /// on screen. The player's first notice was one line in the feed, *after* it
 /// had happened, which is the exact opposite of the game's own second pillar:
 /// the world is never unfair, and every consequence is traceable.
@@ -48,7 +49,11 @@ struct SolvencyBanner: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(title). \(subtitle). \(advice)")
+            // The explicit label replaces the combined text, so the pause
+            // line has to be part of it or VoiceOver never says why time
+            // stopped (MGMT-07).
+            .accessibilityLabel("\(title). \(subtitle). \(advice)"
+                                + (autoPaused ? " Time is paused so you can act." : ""))
         }
     }
 
@@ -78,13 +83,12 @@ struct SolvencyBanner: View {
         switch model.stage {
         case .danger:
             if let days = model.daysUntilAdministration {
-                let dayWord = days == 1 ? "day" : "days"
-                return "\(Format.money(model.cash)) · \(days) \(dayWord) left"
+                return "\(Format.money(model.cash)) · \(Format.administrationCountdown(days: days))"
             }
             return Format.money(model.cash)
         case .watch:
             if let months = model.monthsOfRunway {
-                return "\(Format.money(model.cash)) · about \(Format.decimal(months, places: 1)) months at last month's burn"
+                return "\(Format.money(model.cash)) · about \(Format.months(months)) at last month's burn"
             }
             return "\(Format.money(model.cash)) · overdrawn"
         case .healthy:
@@ -97,7 +101,7 @@ struct SolvencyBanner: View {
         case .danger:
             let consequence = model.nextFailureIsFatal
                 ? "A second failure ends the game — there is no second restructuring."
-                : "Administration sells your idle aircraft at fire-sale prices and scars your reputation."
+                : Vocab.administrationConsequence
             return "Below \(Format.money(model.overdraftFloor)) for \(model.graceDays) days and creditors step in. \(consequence) Sell or return aircraft, close a loss-making route, or borrow."
         case .watch:
             return "Nothing has happened yet — this is the window to act in. Check which routes are losing money, and whether an idle aircraft is costing you a lease."

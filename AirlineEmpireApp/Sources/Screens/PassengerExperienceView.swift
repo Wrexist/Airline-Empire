@@ -83,6 +83,7 @@ struct PassengerExperienceView: View {
                     driversPanel(snapshot: snapshot, player: player, catalog: catalog)
                     tierPanel(installed: player.serviceTier,
                               proposed: proposedTier ?? player.serviceTier,
+                              hasGroundExperience: snapshot.playerHasCapability(.groundExperience),
                               catalog: catalog)
                     forecastPanel(installed: player.serviceTier,
                                   proposed: proposedTier ?? player.serviceTier)
@@ -160,7 +161,7 @@ struct PassengerExperienceView: View {
                         }
                     }
                 }
-                Text("Reputation multiplies demand. It blends punctuality 25%, reliability 25%, service 20%, comfort 15% and value 15%, and moves both ways over weeks, not days.")
+                Text(Self.blendSentence)
                     .font(.subheadline)
                     .foregroundStyle(AETheme.mutedText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -200,6 +201,11 @@ struct PassengerExperienceView: View {
         let serviceTarget = ReputationSystem.serviceTarget(
             for: player.serviceTier, isPlayer: true,
             hasGroundExperience: hasGroundExperience, tuning: catalog.tuning.reputation)
+        // What the capability actually adds at this tier: the bump is
+        // clamped at 100%, so at Premium it can be less than the full bonus.
+        let groundGain = serviceTarget - ReputationSystem.serviceTarget(
+            for: player.serviceTier, isPlayer: true,
+            hasGroundExperience: false, tuning: catalog.tuning.reputation)
         let columns = typeSize.isAccessibilitySize
             ? [GridItem(.flexible(), alignment: .topLeading)]
             : [GridItem(.adaptive(minimum: driverCardMinimum), spacing: AETheme.spacingS, alignment: .topLeading)]
@@ -217,7 +223,8 @@ struct PassengerExperienceView: View {
                 driverCard(
                     icon: "cup.and.saucer", title: "Service",
                     value: player.reputation.service,
-                    detail: serviceDetail(target: serviceTarget, hasGroundExperience: hasGroundExperience))
+                    detail: serviceDetail(target: serviceTarget, hasGroundExperience: hasGroundExperience,
+                                          groundGain: groundGain))
                 driverCard(
                     icon: "chair.lounge", title: "Comfort",
                     value: player.reputation.comfort,
@@ -230,12 +237,24 @@ struct PassengerExperienceView: View {
         }
     }
 
-    private func serviceDetail(target: Double, hasGroundExperience: Bool) -> String {
+    private func serviceDetail(target: Double, hasGroundExperience: Bool,
+                               groundGain: Double) -> String {
         var detail = "The onboard product you pay for. Your service tier sets the level this drifts toward: \(Format.percent(target))."
         if hasGroundExperience {
-            detail += " Your ground-experience capability adds 8 points."
+            // Core's bonus after its clamp, not a hand-typed "8" (MGMT-19).
+            let points = Int((groundGain * 100).rounded())
+            detail += points > 0
+                ? " Your ground-experience capability adds \(points) \(points == 1 ? "point" : "points")."
+                : " Your ground-experience capability has nothing left to add: this tier is already at the ceiling."
         }
         return detail
+    }
+
+    /// The reputation blend, from Core's own weights, so the sentence cannot
+    /// drift from the score the next time they are retuned (MGMT-19).
+    static var blendSentence: String {
+        let w = Reputation.weights
+        return "Reputation multiplies demand. It blends punctuality \(Format.percent(w.punctuality)), reliability \(Format.percent(w.reliability)), service \(Format.percent(w.service)), comfort \(Format.percent(w.comfort)) and value \(Format.percent(w.valuePerception)), and moves both ways over weeks, not days."
     }
 
     private func comfortDetail(_ comfort: FleetComfortSnapshot?) -> String {
@@ -292,6 +311,7 @@ struct PassengerExperienceView: View {
     // MARK: Service tier
 
     private func tierPanel(installed: ServiceTier, proposed: ServiceTier,
+                           hasGroundExperience: Bool,
                            catalog: ContentCatalog) -> some View {
         AircraftPanel {
             VStack(alignment: .leading, spacing: AETheme.spacingM) {
@@ -301,7 +321,8 @@ struct PassengerExperienceView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: AETheme.spacingS) {
                     ForEach(ServiceTier.allCases, id: \.self) { tier in
-                        tierChoice(tier, installed: installed, proposed: proposed, catalog: catalog)
+                        tierChoice(tier, installed: installed, proposed: proposed,
+                                   hasGroundExperience: hasGroundExperience, catalog: catalog)
                     }
                 }
                 Divider()
@@ -339,9 +360,15 @@ struct PassengerExperienceView: View {
     }
 
     private func tierChoice(_ tier: ServiceTier, installed: ServiceTier,
-                            proposed: ServiceTier, catalog: ContentCatalog) -> some View {
+                            proposed: ServiceTier, hasGroundExperience: Bool,
+                            catalog: ContentCatalog) -> some View {
         let perPax = catalog.tuning.reputation.serviceCostPerPax(tier)
-        let target = catalog.tuning.reputation.serviceTarget(tier)
+        // The same target the forecast and the Service card quote, ground
+        // experience included. The raw tuning value left this row 8 points
+        // below them once the capability was built (MGMT-03).
+        let target = ReputationSystem.serviceTarget(
+            for: tier, isPlayer: true, hasGroundExperience: hasGroundExperience,
+            tuning: catalog.tuning.reputation)
         let selected = proposed == tier
         let color = selected ? AETheme.accent : AETheme.surfaceRim
         return Button {

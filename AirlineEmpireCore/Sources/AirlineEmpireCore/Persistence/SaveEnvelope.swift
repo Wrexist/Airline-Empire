@@ -65,6 +65,17 @@ public enum SaveError: Error, Equatable, Sendable, LocalizedError {
     /// not have (a renamed or removed code). Refused at load so the
     /// simulation never meets a code its catalog lookups cannot resolve.
     case missingContent([String])
+    /// The bytes are not a save this build can read: not JSON, not an
+    /// envelope, a payload the migrations or the decoder choke on.
+    ///
+    /// `detail` is the decoder's own account (a `DecodingError` dump with
+    /// coding paths) and is for logs only. It used to *be* the message, so
+    /// importing a photo by mistake showed the player
+    /// `Envelope undecodable: dataCorrupted(Swift.DecodingError.Context(…`.
+    case unreadable(detail: String)
+    /// The state broke one of its own invariants, so it was not written over
+    /// the generations on disk that still load (`SaveManager.validate`).
+    case failedIntegrityCheck
 
     public var errorDescription: String? {
         switch self {
@@ -74,6 +85,23 @@ public enum SaveError: Error, Equatable, Sendable, LocalizedError {
         case .corruptPayload(let reason): reason
         case .missingContent(let codes):
             "This save refers to aircraft or airports this version of the game does not have (\(codes.prefix(4).joined(separator: ", "))). Update the app or choose another backup."
+        case .unreadable: "This file is not an Airline Empire save, or it is damaged."
+        case .failedIntegrityCheck:
+            "The game state failed its integrity check, so it was not saved. Your existing saves are unchanged."
+        }
+    }
+
+    /// The full technical account, for logs and debugging — never for the
+    /// player, who gets `errorDescription`.
+    public var technicalDetail: String {
+        switch self {
+        case .unreadable(let detail): "unreadable: \(detail)"
+        case .corruptPayload(let reason): "corruptPayload: \(reason)"
+        case .missingContent(let codes): "missingContent: \(codes.joined(separator: ", "))"
+        case .unsupportedVersion(let version): "unsupportedVersion: \(version)"
+        case .badMagic: "badMagic"
+        case .checksumMismatch: "checksumMismatch"
+        case .failedIntegrityCheck: "failedIntegrityCheck"
         }
     }
 }
@@ -122,7 +150,7 @@ public struct JSONSaveCodec: Sendable {
         do {
             envelope = try JSONDecoder().decode(SaveEnvelope.self, from: data)
         } catch {
-            throw SaveError.corruptPayload("Envelope undecodable: \(error)")
+            throw SaveError.unreadable(detail: "Envelope undecodable: \(error)")
         }
         guard envelope.magic == SaveFormat.magic else { throw SaveError.badMagic }
         guard envelope.checksum == StableHash.fnv1a(envelope.payload) else {
@@ -137,14 +165,14 @@ public struct JSONSaveCodec: Sendable {
             do {
                 guard var tree = try JSONSerialization.jsonObject(with: payload)
                     as? [String: Any] else {
-                    throw SaveError.corruptPayload("Payload is not an object")
+                    throw SaveError.unreadable(detail: "Payload is not an object")
                 }
                 tree = try migrations.migrate(payload: tree, from: envelope.formatVersion)
                 payload = try JSONSerialization.data(withJSONObject: tree)
             } catch let error as SaveError {
                 throw error
             } catch {
-                throw SaveError.corruptPayload("Migration failed: \(error)")
+                throw SaveError.unreadable(detail: "Migration failed: \(error)")
             }
         }
         do {
@@ -162,7 +190,7 @@ public struct JSONSaveCodec: Sendable {
         } catch let error as SaveError {
             throw error
         } catch {
-            throw SaveError.corruptPayload("State undecodable: \(error)")
+            throw SaveError.unreadable(detail: "State undecodable: \(error)")
         }
     }
 }
@@ -209,7 +237,8 @@ extension GameState {
     }
 
     /// Everything `JSONSaveCodec.decode` demands of a decoded state: a tick
-    /// that divides the day, a clock with headroom, and no integrity
+    /// that divides the day, a clock with headroom, positive ring
+    /// capacities, and no integrity
     /// violation. `SaveManager.save` asks the same question, so a state the
     /// loader would refuse is never written over the saves it would load.
     var isLoadable: Bool {
@@ -217,7 +246,14 @@ extension GameState {
               meta.tickMinutes <= GameCalendar.minutesPerDay,
               GameCalendar.minutesPerDay % meta.tickMinutes == 0,
               clock.tickCount >= 0,
-              clock.now.rawMinutes <= Int64.max - 2 * GameCalendar.minutesPerDay
+              clock.now.rawMinutes <= Int64.max - 2 * GameCalendar.minutesPerDay,
+              // The ring capacities are decoded fields, and their `> 0`
+              // preconditions live only in `init`. A hand-edited file with
+              // `capacity: 0` (the checksum is plain FNV, anyone can
+              // recompute it) passed every check above and then trapped in
+              // `removeFirst` with a negative count on the first event.
+              eventLog.capacity > 0,
+              ledger.recentCapacity > 0
         else { return false }
         return integrityViolations().isEmpty
     }

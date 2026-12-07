@@ -69,8 +69,9 @@ struct MapProjector {
     /// The world copies the viewport actually shows, as x offsets in map
     /// space.
     ///
-    /// `MapCamera.clamp` lets the centre reach x = 0 and x = 1, so at low zoom
-    /// the viewport extends past the single [0, 1] world. Routes have always
+    /// The camera's x wraps round the dateline (`MapCamera.clamp`), so the
+    /// viewport routinely extends past the single [0, 1] world — at low zoom,
+    /// and whenever the centre sits near the seam. Routes have always
     /// drawn one copy per offset; the geography did not, which left a Pacific
     /// route stroked across bare ocean with no coastline or grid beneath it.
     /// Bounded on both sides, because an extreme zoom-out must not ask for
@@ -152,35 +153,46 @@ struct InterpolatedFlight {
                         byGameMinutes gameMinutes: Double,
                         origin: Coordinate,
                         destination: Coordinate) -> InterpolatedFlight {
-        guard flight.airborne, flight.flightMinutes > 0, gameMinutes > 0 else {
+        guard flight.airborne, flight.flightMinutes > 0 else {
             return InterpolatedFlight(flight: flight, position: flight.position,
                                       heading: flight.heading,
                                       progress: flight.progress)
         }
         // Never run past arrival: the simulation decides when a flight lands,
         // and a marker that reaches the airport early would be lying.
-        let advanced = min(1, flight.progress
-                           + gameMinutes / Double(flight.flightMinutes))
+        //
+        // Computed even with no minutes to add (a paused or Reduce Motion
+        // frame): the heading below is the *drawn* one, and returning Core's
+        // true course on those frames would turn the aircraft by up to 20°
+        // whenever the clock stopped.
+        let advanced = min(1, max(0, flight.progress
+                                  + max(0, gameMinutes) / Double(flight.flightMinutes)))
         let position = MapMath.greatCirclePoint(from: origin, to: destination,
                                                 fraction: advanced)
+        let here = MapPoint(coordinate: position)
+        // The direction the route is drawn in on screen, not the true course
+        // (MapMath.drawnHeading): on an equirectangular map those differ by
+        // 15–20° on the North Atlantic, and a silhouette turned by the course
+        // visibly cut across its own line.
+        //
         // Measured over the leg just flown once the fraction is clamped at
         // arrival. "A little ahead" of 1 is 1 again, and a heading between
         // two identical points has no direction — it came back as 0°, so
         // every arriving aircraft snapped to face north (or south) for its
-        // last frames. Core's `heading(alongRouteFrom:)` has the same rule;
-        // it is inlined here so the tip is not slerped twice per frame.
+        // last frames. Core's `drawnHeading(alongRouteFrom:)` has the same
+        // rule; it is inlined here so the tip is not slerped twice per frame.
         let heading: Double
         if advanced >= 1 {
             let behind = MapMath.greatCirclePoint(from: origin, to: destination,
                                                   fraction: max(0, advanced - 0.02))
-            heading = MapMath.heading(from: behind, to: position)
+            heading = MapMath.drawnHeading(from: MapPoint(coordinate: behind), to: here)
         } else {
             let ahead = MapMath.greatCirclePoint(from: origin, to: destination,
                                                  fraction: min(1, advanced + 0.02))
-            heading = MapMath.heading(from: position, to: ahead)
+            heading = MapMath.drawnHeading(from: here, to: MapPoint(coordinate: ahead))
         }
         return InterpolatedFlight(
-            flight: flight, position: MapPoint(coordinate: position),
+            flight: flight, position: here,
             heading: heading,
             progress: advanced)
     }
@@ -261,15 +273,11 @@ enum MapGeodesy {
     /// world twice, or parked on the dateline, it is what keeps a route on
     /// every copy of the coastline the geography already draws — the network
     /// used to exist on one copy only, beside bare land on the others.
+    ///
+    /// The rule itself is `MapMath.copies(of:visible:)`, in Core so it is
+    /// tested there.
     static func copies(of points: [MapPoint], visible: [Double]) -> [Double] {
-        let seams = worldOffsets(for: points)
-        var result: [Double] = []
-        for world in visible {
-            for seam in seams where !result.contains(world + seam) {
-                result.append(world + seam)
-            }
-        }
-        return result
+        MapMath.copies(of: points, visible: visible)
     }
 }
 
@@ -392,14 +400,6 @@ struct MapLabel {
 }
 
 enum MapLabelLayout {
-    /// Chooses which airport labels to draw.
-    ///
-    /// The old rule was `zoom > 2.5 || servedByPlayer`, which is either
-    /// nothing or every label in Europe on top of each other. This ranks by
-    /// what the player needs to read — the selection, then their own network,
-    /// then the biggest airports — and then refuses any label whose box
-    /// overlaps one already placed. Greedy by priority, which is the standard
-    /// answer and is stable frame to frame because the ranking is.
     /// The zoom at which an airport of this tier *earns* a label.
     ///
     /// This is the "reveal ladder": fully zoomed out the map is a shape, not
@@ -425,17 +425,6 @@ enum MapLabelLayout {
         max(6, min(30, 6 + Int((zoom - 1) * 3.0)))
     }
 
-    /// - Parameter bounds: the viewport, so a label pushed sideways off the
-    ///   screen is refused instead of drawn half-visible. Run 78 put
-    ///   "Charles de Gaulle (Paris)" to the left of its marker and off the
-    ///   edge, reading "…s de Gaulle (Paris)".
-    /// - Parameter markerRadius: the drawn radius of an airport's marker, so
-    ///   labels can dodge the discs as well as each other. Without it a label
-    ///   avoids only other labels, which was survivable while most markers
-    ///   were small dots and stopped being so the moment the tier fix
-    ///   (§6.11) gave two dozen airports their true size: run 76 photographed
-    ///   "Charles de Gaulle (Paris)" with two marker discs sitting in the
-    ///   middle of the words.
     /// One prior placement decision, kept so the next placement can prefer
     /// it. Stability across deliberate re-placements is what stops a settle
     /// from reshuffling every label the player was reading.
@@ -516,6 +505,26 @@ enum MapLabelLayout {
         }
     }
 
+    /// Chooses which airport labels to draw.
+    ///
+    /// The old rule was `zoom > 2.5 || servedByPlayer`, which is either
+    /// nothing or every label in Europe on top of each other. This ranks by
+    /// what the player needs to read — the selection, then their own network,
+    /// then the biggest airports — and then refuses any label whose box
+    /// overlaps one already placed. Greedy by priority, which is the standard
+    /// answer and is stable frame to frame because the ranking is.
+    ///
+    /// - Parameter bounds: the viewport, so a label pushed sideways off the
+    ///   screen is refused instead of drawn half-visible. Run 78 put
+    ///   "Charles de Gaulle (Paris)" to the left of its marker and off the
+    ///   edge, reading "…s de Gaulle (Paris)".
+    /// - Parameter markerRadius: the drawn radius of an airport's marker, so
+    ///   labels can dodge the discs as well as each other. Without it a label
+    ///   avoids only other labels, which was survivable while most markers
+    ///   were small dots and stopped being so the moment the tier fix
+    ///   (§6.11) gave two dozen airports their true size: run 76 photographed
+    ///   "Charles de Gaulle (Paris)" with two marker discs sitting in the
+    ///   middle of the words.
     /// - Parameter textWidth: the drawn width of a label's text
     ///   (`MapTextMetrics`). It was estimated at 6.4pt a character plus
     ///   10pt, which is generous for "Lille" and short for "Mumbai" — boxes

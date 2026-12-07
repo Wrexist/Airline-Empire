@@ -11,10 +11,21 @@ import AirlineEmpireCore
 /// in Core and displayed nowhere (UI-018).
 struct FleetList: View {
     @Environment(GameController.self) private var controller
-    @State private var sort: FleetSort = .status
-    @State private var filter = FleetFilter()
+    /// See `RoutesList.ownState` / `heldState`: `NetworkView` holds the sort
+    /// and filter so a trip to Routes and back keeps them (APP-OPS-05).
+    @State private var ownState = FleetListState()
+    private let heldState: Binding<FleetListState>?
     /// See `RoutesList.openRoute` — the same reasoning.
     var acquireAircraft: (() -> Void)?
+
+    init(state: Binding<FleetListState>? = nil, acquireAircraft: (() -> Void)? = nil) {
+        self.heldState = state
+        self.acquireAircraft = acquireAircraft
+    }
+
+    private var listState: Binding<FleetListState> { heldState ?? $ownState }
+    private var sort: FleetSort { listState.wrappedValue.sort }
+    private var filter: FleetFilter { listState.wrappedValue.filter }
 
     var body: some View {
         Group {
@@ -51,7 +62,7 @@ struct FleetList: View {
                         // push a control players already reach for down the
                         // screen.
                         if all.count >= 8 || filter.isNarrowed {
-                            FleetFilterBar(filter: $filter,
+                            FleetFilterBar(filter: listState.filter,
                                            categories: all.presentCategories)
                                 .aeListRow()
                         }
@@ -73,7 +84,7 @@ struct FleetList: View {
                                 Text("No aircraft match this filter.")
                                     .font(AEType.body)
                                 Button("Show all \(all.count)") {
-                                    filter = FleetFilter()
+                                    listState.wrappedValue.filter = FleetFilter()
                                 }
                                 .buttonStyle(.aeSecondary)
                             }
@@ -122,7 +133,7 @@ struct FleetList: View {
 
     private var sortMenu: some View {
         Menu {
-            Picker("Sort", selection: $sort) {
+            Picker("Sort", selection: listState.sort) {
                 ForEach(FleetSort.allCases, id: \.self) { option in
                     Text(option.title).tag(option)
                 }
@@ -154,6 +165,13 @@ struct FleetList: View {
         if card.status.isOnOrder { return 2 }
         return 3
     }
+}
+
+/// The fleet list's sort and filter, held by whoever must keep them across
+/// the list being taken off screen (see `FleetList.heldState`).
+struct FleetListState {
+    var sort: FleetSort = .status
+    var filter = FleetFilter()
 }
 
 /// The filter bar (MASTER PROMPT 5 §17).
@@ -238,10 +256,15 @@ struct FleetFilterBar: View {
                 }
             }
             if filter.isNarrowed {
-                Button("Reset", systemImage: "xmark.circle") { filter = FleetFilter() }
-                    .font(.caption.weight(.medium))
-                    .frame(minHeight: 44)
-                    .accessibilityIdentifier("ae-fleet-reset-filters")
+                // Frame inside the label, where the button hit-tests
+                // (APP-OPS-02).
+                Button { filter = FleetFilter() } label: {
+                    Label("Reset", systemImage: "xmark.circle")
+                        .font(.caption.weight(.medium))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("ae-fleet-reset-filters")
             }
         }
         .buttonStyle(.borderless)
@@ -281,7 +304,7 @@ struct FleetSummaryRow: View {
     private var details: [AEMetric] {
         var list = [
             AEMetric("In use", summary.utilization.map(Format.percent) ?? "\u{2014}"),
-            AEMetric("Average age", summary.averageAgeYears.map { "\(Format.decimal($0, places: 0)) y" } ?? "\u{2014}"),
+            AEMetric("Average age", summary.averageAgeYears.map { FleetRow.ageText($0, unit: " y") } ?? "\u{2014}"),
             AEMetric("Condition", summary.averageCondition.map(Format.percent) ?? "\u{2014}"),
             AEMetric("Needs a decision", "\(board.needsDecision.count)"),
             AEMetric("In check", "\(summary.inMaintenance)"),
@@ -398,10 +421,21 @@ struct FleetHealthRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // No chevron of its own: the List row that holds the panel draws one
+        // per link (seen in the store captures — adding a second one here for
+        // APP-OPS-19 drew two side by side).
+        content
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(accessibilityText)
+    }
+
+    @ViewBuilder
+    private var content: some View {
         Group {
             // The badges need the row's full width at accessibility sizes; an
             // HStack beside the icon squeezed them into one syllable a line.
-            // No chevron of its own: the List draws one for the link.
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: AETheme.spacingXS) {
                     Text(row.card.typeName).font(.subheadline.weight(.semibold))
@@ -426,10 +460,7 @@ struct FleetHealthRow: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityText)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var whereText: some View {
@@ -487,19 +518,42 @@ struct FleetHealthRow: View {
 }
 
 struct FleetRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let card: FleetCardModel
     let catalog: ContentCatalog
 
+    /// "<1y" under a year, whole years after. `decimal(places: 0)` showed a
+    /// four-month-old aircraft as "0y" while VoiceOver said "less than a
+    /// year old" (APP-OPS-25).
+    static func ageText(_ years: Double, unit: String = "y") -> String {
+        years < 1 ? "<1\(unit)" : "\(Format.decimal(years, places: 0))\(unit)"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: AETheme.spacingS) {
-                AEClayIcon(systemName: Vocab.categoryIcon(card.category), size: 40)
-                Text(card.typeName).font(.body.weight(.semibold))
-                Spacer()
-                statusBadge
+            if typeSize.isAccessibilitySize {
+                // The name gets its own line: beside a 40 pt icon and the
+                // status badge it was squeezed to a few letters a line at
+                // AX3 on an iPhone SE (APP-OPS-20).
+                VStack(alignment: .leading, spacing: AETheme.spacingXS) {
+                    HStack(spacing: AETheme.spacingS) {
+                        AEClayIcon(systemName: Vocab.categoryIcon(card.category), size: 40)
+                        Spacer(minLength: 0)
+                        statusBadge
+                    }
+                    Text(card.typeName).font(.body.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                HStack(spacing: AETheme.spacingS) {
+                    AEClayIcon(systemName: Vocab.categoryIcon(card.category), size: 40)
+                    Text(card.typeName).font(.body.weight(.semibold))
+                    Spacer()
+                    statusBadge
+                }
             }
             AEChipRow {
-                AEBadge(text: "\(Format.decimal(card.ageYears, places: 0))y",
+                AEBadge(text: Self.ageText(card.ageYears),
                         color: .secondary)
                 AEBadge(text: "cond \(Format.percent(card.condition))",
                         color: card.condition > 0.8 ? AETheme.positive : AETheme.caution)
@@ -545,14 +599,11 @@ struct FleetRow: View {
         }
     }
 
-    /// Whole years, as the chip shows them.
+    /// Whole years, as the chip shows them — including "<1y".
     private var spokenAge: String {
+        guard card.ageYears >= 1 else { return "less than a year old" }
         let years = Int(card.ageYears.rounded())
-        switch years {
-        case ..<1: return "less than a year old"
-        case 1: return "1 year old"
-        default: return "\(years) years old"
-        }
+        return years == 1 ? "1 year old" : "\(years) years old"
     }
 
     @ViewBuilder
@@ -830,11 +881,16 @@ struct AircraftDetailView: View {
                     // out by being pressed.
                     let unassign = UnassignAircraftCommand(airline: player, aircraftID: card.id)
                     let unassignBlocked = controller.precheck(unassign)
-                    Button("Unassign") {
+                    // Frame inside the label, where the button hit-tests
+                    // (APP-OPS-02).
+                    Button {
                         controller.submit(unassign)
+                    } label: {
+                        Text("Unassign")
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.bordered)
-                    .frame(minHeight: 44)
                     .disabled(unassignBlocked != nil)
                     if let unassignBlocked {
                         Text(Rejections.present(unassignBlocked).inline)
@@ -1298,6 +1354,38 @@ struct AircraftShopSheet: View {
     /// and the commit button are separate List rows (see `ShopCommitButton`)
     /// that must see the same choice. Absent means the default, lease.
     @State private var deals: [AircraftTypeCode: ShopDeal] = [:]
+    @State private var fitCache = FitRankCache()
+
+    /// A memo of the "Best fit" order (APP-OPS-29). `aircraftFits` prices a
+    /// demand pool for a route that has no observed demand yet, and the
+    /// market asked for it on every pass of `body` — every tick, every
+    /// scroll. Its answer moves with the route, its frequency, today's
+    /// demand, the day and the era, so it is keyed on exactly those. A
+    /// reference type for the reason `AirportBrowserView.RowCache` is one:
+    /// filling it must not invalidate the render that filled it.
+    @MainActor private final class FitRankCache {
+        private struct Key: Equatable {
+            let route: RouteID
+            let frequency: Int
+            let observedDemand: Int
+            let day: Int64
+            let era: Era
+        }
+
+        private var key: Key?
+        private var ranks: [AircraftTypeCode: Int] = [:]
+
+        func ranks(route: Route, day: Int64, era: Era,
+                   build: () -> [AircraftTypeSpec]) -> [AircraftTypeCode: Int] {
+            let wanted = Key(route: route.id, frequency: route.dailyRoundTrips,
+                             observedDemand: route.demandOutboundToday + route.demandInboundToday,
+                             day: day, era: era)
+            if key == wanted { return ranks }
+            ranks = Dictionary(uniqueKeysWithValues: build().enumerated().map { ($0.element.code, $0.offset) })
+            key = wanted
+            return ranks
+        }
+    }
 
     /// Fourteen types with seven attributes each, and no way to order them,
     /// was a catalogue rather than a market (UIUX_FORENSIC_AUDIT UI-017).
@@ -1346,6 +1434,30 @@ struct AircraftShopSheet: View {
             pendingAcquisition = nil
             acquiring = false
             completeAcquisition(aircraftID: aircraft.id, routeID: request.routeID)
+        }
+        // A purchase or assignment that neither lands nor is refused — the
+        // session went away, or the refusal equalled one never cleared —
+        // left the market disabled with Done disabled too, and no way out
+        // but force-quitting (APP-OPS-06). After a few seconds the controls
+        // come back with the reason.
+        .task(id: acquiring) {
+            guard acquiring else { return }
+            do { try await Task.sleep(for: Rejections.confirmationTimeout) } catch { return }
+            guard acquiring else { return }
+            acquiring = false
+            if let request = pendingAcquisition {
+                pendingAcquisition = nil
+                requestedAcquisition = request
+                confirmingAcquisition = true
+                acquisitionFailure = Rejections.notConfirmed
+            }
+        }
+        .task(id: assignmentPending) {
+            guard assignmentPending != nil else { return }
+            do { try await Task.sleep(for: Rejections.confirmationTimeout) } catch { return }
+            guard assignmentPending != nil else { return }
+            assignmentPending = nil
+            acquisitionReceipt = "Aircraft acquired. The route assignment was not confirmed — the aircraft is in your fleet, and can be assigned from its own screen."
         }
     }
 
@@ -1406,6 +1518,9 @@ struct AircraftShopSheet: View {
                                 DisclosureGroup("Route matching", isExpanded: $showingNetworkDetails) {
                                     // Do not build demand analysis while its disclosure is closed.
                                     if showingNetworkDetails {
+                                        // Once per pass: both branches below
+                                        // asked Core for the same answer.
+                                        let needs = snapshot.fleetNeeds(catalog: catalog)
                                         VStack(alignment: .leading, spacing: AETheme.spacingS) {
                                             PlanningFilters(options: RouteFocus.allCases.map {
                                                 PlanningFilterOption(value: $0, title: $0.title,
@@ -1414,11 +1529,11 @@ struct AircraftShopSheet: View {
                                             if let route = selectedRouteID.flatMap({ snapshot.routes[$0] }) {
                                                 Text("Ranked by range, runway fit and demand, then lease cost. New routes use estimated demand.")
                                                     .font(.caption).foregroundStyle(AETheme.mutedText)
-                                                if let need = snapshot.fleetNeeds(catalog: catalog).first(where: { $0.routeID == route.id }) {
+                                                if let need = needs.first(where: { $0.routeID == route.id }) {
                                                     Text(needDescription(need))
                                                         .font(.caption).foregroundStyle(AETheme.caution)
                                                 }
-                                            } else if let need = snapshot.fleetNeeds(catalog: catalog).first,
+                                            } else if let need = needs.first,
                                                       let route = snapshot.routes[need.routeID] {
                                                 Button {
                                                     selectedRouteID = route.id
@@ -1629,6 +1744,16 @@ struct AircraftShopSheet: View {
     }
 
     private func acquisitionReview(_ request: Acquisition) -> some View {
+        // The wallet as it is now, not as it was when the CTA was tapped:
+        // with the clock running, "leaving $X" froze while the cash moved
+        // and could disagree with the live check that disables the button
+        // (APP-OPS-10). The balance moves, and so does the clock a lease's
+        // signing charge is worked out from; the terms were fixed when the
+        // review opened.
+        let liveFacts = controller.snapshot.map {
+            request.facts.with(cash: $0.ledger.balance(of: request.facts.player),
+                               now: $0.clock.now)
+        } ?? request.facts
         let blocked = controller.precheck(request.facts.command(for: request.deal))
         return ScrollView {
             VStack(alignment: .leading, spacing: AETheme.spacingL) {
@@ -1648,7 +1773,7 @@ struct AircraftShopSheet: View {
                                 .font(.subheadline).foregroundStyle(AETheme.mutedText)
                         }
                         Divider()
-                        Text(request.facts.dialogMessage(for: request.deal))
+                        Text(liveFacts.dialogMessage(for: request.deal))
                             .font(.body).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -1723,6 +1848,10 @@ struct AircraftShopSheet: View {
             .notice("Market acquisition accepted")
         #endif
         previousAircraft = Set(controller.snapshot?.fleet(of: request.facts.player).map(\.id) ?? [])
+        // Cleared first, so this purchase's refusal always reads as a change
+        // in `lastRejection`: one equal to an earlier refusal left set
+        // behind the sheet fired no `onChange` (APP-OPS-06).
+        controller.clearRejection()
         if let rejection = controller.submit(request.facts.command(for: request.deal)) {
             requestedAcquisition = request
             confirmingAcquisition = true
@@ -1754,9 +1883,10 @@ struct AircraftShopSheet: View {
         switch sort {
         case .recommended:
             if let route = selectedRouteID.flatMap({ snapshot.routes[$0] }) {
-                let ranked = snapshot.aircraftFits(route: route, catalog: catalog,
-                    era: min(snapshot.progression.era, controller.eraCeiling))
-                let ranks = Dictionary(uniqueKeysWithValues: ranked.enumerated().map { ($0.element.code, $0.offset) })
+                let era = min(snapshot.progression.era, controller.eraCeiling)
+                let ranks = fitCache.ranks(route: route, day: snapshot.clock.now.dayIndex, era: era) {
+                    snapshot.aircraftFits(route: route, catalog: catalog, era: era)
+                }
                 return specs.sorted {
                     let a = ranks[$0.code] ?? Int.max, b = ranks[$1.code] ?? Int.max
                     return a == b ? $0.code.raw < $1.code.raw : a < b
@@ -1995,6 +2125,7 @@ struct AircraftShopSheet: View {
             acquisitionReceipt = "Your new aircraft is on order and arrives \(Format.longDate(date)). Return to this route after delivery to assign it."
             return
         }
+        controller.clearRejection()
         if let failure = controller.submit(AssignAircraftToRouteCommand(
             airline: player.id, route: routeID, aircraftID: acquired.id)) {
             controller.clearRejection()
@@ -2148,7 +2279,7 @@ struct AircraftShopSheet: View {
             specBar("Seats", value: "\(spec.seats)", icon: "person.2.fill",
                     fraction: Double(spec.seats) / Double(max(maxSeats, 1)),
                     tint: AETheme.accent)
-            specBar("Range", value: "\(spec.rangeKm) km",
+            specBar("Range", value: "\(Format.count(Int64(spec.rangeKm))) km",
                     icon: "arrow.left.and.right",
                     fraction: Double(spec.rangeKm) / Double(max(maxRange, 1)),
                     tint: AETheme.owned)
@@ -2228,7 +2359,8 @@ struct AircraftShopSheet: View {
                 tuning: catalog.tuning.fleet),
             cash: snapshot.ledger.balance(of: player),
             player: player,
-            leasePenaltyMonths: catalog.tuning.fleet.earlyLeaseReturnPenaltyMonths)
+            leasePenaltyMonths: catalog.tuning.fleet.earlyLeaseReturnPenaltyMonths,
+            now: snapshot.clock.now, startYear: snapshot.meta.startYear)
     }
 
     /// One spec line: name, a bar against the catalogue's best, the number.
@@ -2338,15 +2470,49 @@ struct ShopDealFacts {
     /// Months of payments Core charges for handing a lease back before its
     /// term ends (`FleetTuning.earlyLeaseReturnPenaltyMonths`).
     let leasePenaltyMonths: Int
+    /// The game clock and start year, for what signing a lease costs now.
+    let now: SimTime
+    let startYear: Int
 
-    /// What leaves the bank today. For a lease that is the first month —
-    /// Core takes it at signing (`LeaseAircraftCommand`) — so it is the
-    /// price the wallet bar and the confirmation subtract, like the others.
+    /// The same deal against a different balance and clock — the review
+    /// panel's "leaving $X" follows the live wallet (APP-OPS-10), and the
+    /// lease's signing charge shrinks as the month runs on.
+    func with(cash: Money, now: SimTime) -> ShopDealFacts {
+        ShopDealFacts(spec: spec, usedAge: usedAge, leaseTermMonths: leaseTermMonths,
+                      usedPrice: usedPrice, cash: cash, player: player,
+                      leasePenaltyMonths: leasePenaltyMonths,
+                      now: now, startYear: startYear)
+    }
+
+    /// What signing a lease charges right now, from Core's own arithmetic
+    /// (`LeaseAircraftCommand.signingCharge`): the rest of the current
+    /// month pro rata, with the term's full months billed from the 1st.
+    /// Only a lease signed exactly at the start of a month pays a whole
+    /// month, and that month is then the term's first (`paysFirstMonth`).
+    /// Commands apply between ticks, so the boundary-tick case never applies.
+    var leaseSigning: (charge: Money, paysFirstMonth: Bool) {
+        LeaseAircraftCommand.signingCharge(monthlyRate: spec.leaseMonthly,
+                                           at: now, startYear: startYear)
+    }
+
+    /// What leaves the bank today. For a lease that is the signing charge —
+    /// the rest of this month, not a whole one — so it is the price the
+    /// wallet bar and the confirmation subtract, like the others.
     func price(for option: ShopDeal) -> Money {
         switch option {
         case .new: spec.listPrice
         case .used: usedPrice
+        case .lease: leaseSigning.charge
+        }
+    }
+
+    /// The headline figure on the deal card, read with `subtitle(for:)`:
+    /// a lease is shown at its monthly rate ("per month"), the others at
+    /// what they cost today.
+    func cardPrice(for option: ShopDeal) -> Money {
+        switch option {
         case .lease: spec.leaseMonthly
+        case .new, .used: price(for: option)
         }
     }
 
@@ -2389,9 +2555,12 @@ struct ShopDealFacts {
         case .used:
             "On the apron today, in used condition."
         case .lease:
-            // Not "no cash down": the term's first month is due at signing
-            // (`LeaseAircraftCommand`).
-            "\(Format.money(spec.leaseMonthly))/month for a \(leaseTermMonths)-month term, the first due today."
+            // Not "no cash down": signing pays for the rest of this month
+            // (`LeaseAircraftCommand.signingCharge`), and the term's months
+            // follow from the 1st.
+            leaseSigning.paysFirstMonth
+                ? "\(Format.money(spec.leaseMonthly))/month for a \(leaseTermMonths)-month term, the first due today."
+                : "\(Format.money(spec.leaseMonthly))/month for a \(leaseTermMonths)-month term from the 1st, plus \(Format.money(leaseSigning.charge)) today for the rest of this month."
         }
     }
 
@@ -2434,12 +2603,17 @@ struct ShopDealFacts {
         case .used:
             return "\(now) now, leaving \(after)."
         case .lease:
-            // The terms Core bills: the term's first month at signing, the
-            // rest monthly, then month to month until the aircraft is
-            // returned (`FleetBillingSystem`) — and the early-return penalty
-            // as money rather than as "a penalty".
+            // The terms Core bills: the rest of this month pro rata at
+            // signing (`LeaseAircraftCommand.signingCharge`), the term's
+            // full months from the 1st, then month to month until the
+            // aircraft is returned (`FleetBillingSystem`) — and the
+            // early-return penalty as money rather than as "a penalty".
+            let monthly = Format.money(spec.leaseMonthly)
             let penalty = Format.money(spec.leaseMonthly * Int64(leasePenaltyMonths))
-            return "First payment today: \(now), leaving \(after). The same each month until the \(leaseTermMonths)-month term is up, then month to month until you return it. Returning it before the term ends costs \(penalty)."
+            if leaseSigning.paysFirstMonth {
+                return "First payment today: \(now), leaving \(after). The same each month until the \(leaseTermMonths)-month term is up, then month to month until you return it. Returning it before the term ends costs \(penalty)."
+            }
+            return "Today: \(now) for the rest of this month, leaving \(after). Then \(monthly) a month from the 1st for the \(leaseTermMonths)-month term, and month to month after that until you return it. Returning it before the term ends costs \(penalty)."
         }
     }
 
@@ -2496,7 +2670,7 @@ struct ShopDealPicker: View {
                     .textCase(.uppercase)
                     .foregroundStyle(selected ? facts.tint(for: option)
                                               : AETheme.mutedText)
-                Text(Format.money(facts.price(for: option)))
+                Text(Format.money(facts.cardPrice(for: option)))
                     .font(AEType.body.weight(.bold)).monospacedDigit()
                     .minimumScaleFactor(0.7)
                     .lineLimit(1)
@@ -2523,13 +2697,13 @@ struct ShopDealPicker: View {
         // row, and borderless is the style Lists hit-test per button.
         .buttonStyle(.borderless)
         .accessibilityIdentifier("ae-deal-\(facts.name(for: option))")
-        .accessibilityLabel("\(facts.caption(for: option)), \(facts.spec.manufacturer) \(facts.spec.model), \(Format.money(facts.price(for: option))), \(facts.subtitle(for: option))")
+        .accessibilityLabel("\(facts.caption(for: option)), \(facts.spec.manufacturer) \(facts.spec.model), \(Format.money(facts.cardPrice(for: option))), \(facts.subtitle(for: option))")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// One line that answers "and then what?" for the selected deal, plus a
     /// wallet bar showing what stays in the bank. Every deal gets the bar:
-    /// a lease takes its first month at signing, and hiding the bar for it
+    /// a lease takes the rest of this month at signing, and hiding the bar for it
     /// was what let the card claim "no cash down".
     @ViewBuilder
     private var consequence: some View {

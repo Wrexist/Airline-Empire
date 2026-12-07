@@ -97,7 +97,9 @@ public struct FlightOpsSystem: SimulationSystem {
                         if flight.kind == .revenue, flight.passengers > 0,
                            var route = state.routes[flight.route] {
                             let spec = context.catalog.aircraftType(aircraft.typeCode)!
-                            let revenue = Money(rounding: route.ticketPrice.asDouble * Double(flight.passengers)
+                            // At the fare the day's passengers booked at, not
+                            // whatever the fare was changed to since.
+                            let revenue = Money(rounding: route.bookedFare.asDouble * Double(flight.passengers)
                                 * aircraft.cabin(for: spec).yieldMultiplier(tuning: context.catalog.tuning.cabin))
                             state.ledger.post(
                                 airline: aircraft.owner, category: .ticketRevenue,
@@ -105,6 +107,13 @@ public struct FlightOpsSystem: SimulationSystem {
                                 memo: "\(flight.passengers) pax \(flight.from)-\(flight.to)")
                             route.economicsThisMonth.revenueCents += revenue.cents
                             route.economicsThisMonth.passengers += Int64(flight.passengers)
+                            state.routes[flight.route] = route
+                        }
+                        if flight.kind == .revenue, var route = state.routes[flight.route] {
+                            // Seats on sale this month, empty departures
+                            // included: the recent load factor's denominator.
+                            let spec = context.catalog.aircraftType(aircraft.typeCode)!
+                            route.economicsThisMonth.seatsFlown += Int64(aircraft.cabin(for: spec).totalSeats)
                             state.routes[flight.route] = route
                         }
                         context.emit(.flightDeparted(id: flightID, route: flight.route))
@@ -244,12 +253,14 @@ public struct FlightOpsSystem: SimulationSystem {
         state.ledger.post(airline: owner, category: .crewCosts, amount: -crewCost,
                           at: context.current, memo: "Crew \(flight.from)-\(flight.to)")
 
-        // Onboard service cost per passenger by the airline's tier.
+        // Onboard service cost per passenger by the airline's tier. It
+        // attaches to the flight, so it is part of the route's direct costs.
+        var serviceCost = Money.zero
         if flight.kind == .revenue, flight.passengers > 0,
            let airline = state.airlines[owner] {
             let perPax = catalog.tuning.reputation.serviceCostPerPax(airline.serviceTier)
                 + aircraft.cabin(for: spec).serviceCostPerPassenger(tuning: catalog.tuning.cabin)
-            let serviceCost = perPax * Int64(flight.passengers)
+            serviceCost = perPax * Int64(flight.passengers)
             state.ledger.post(airline: owner, category: .passengerService,
                               amount: -serviceCost, at: context.current,
                               memo: "Service \(flight.from)-\(flight.to)")
@@ -259,6 +270,7 @@ public struct FlightOpsSystem: SimulationSystem {
             route.economicsThisMonth.fuelCents += fuelCost.cents
             route.economicsThisMonth.feesCents += fees.cents
             route.economicsThisMonth.crewCents += crewCost.cents
+            route.economicsThisMonth.serviceCents += serviceCost.cents
             state.routes[flight.route] = route
         }
 

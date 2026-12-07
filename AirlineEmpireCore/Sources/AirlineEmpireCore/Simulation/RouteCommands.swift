@@ -21,7 +21,7 @@ public struct OpenRouteCommand: Command, Equatable {
     }
 
     public func validate(state: GameState, catalog: ContentCatalog) -> CommandRejection? {
-        guard state.airlines[airline] != nil else {
+        guard state.airlines[airline]?.status == .active else {
             return CommandRejection(code: "route.unknownAirline", message: "Unknown airline")
         }
         guard let originSpec = catalog.airport(origin) else {
@@ -266,6 +266,9 @@ public struct AssignAircraftToRouteCommand: Command, Equatable {
     }
 
     public func validate(state: GameState, catalog: ContentCatalog) -> CommandRejection? {
+        guard state.airlines[airline]?.status == .active else {
+            return CommandRejection(code: "route.unknownAirline", message: "Unknown airline")
+        }
         guard let r = state.routes[route], r.airline == airline else {
             return CommandRejection(code: "route.notYours", message: "No such route")
         }
@@ -302,6 +305,13 @@ public struct AssignAircraftToRouteCommand: Command, Equatable {
                                                     catalog: catalog) == 0 {
             return CommandRejection(code: "route.tooLongForDay",
                                     message: "A \(spec.model) round trip of \(r.distanceKm) km does not fit in one operating day")
+        }
+        // The route is within range, but the aircraft must also get there:
+        // one standing where neither end is within its range would never
+        // be ferried, and sat billing for good (CORESIM-01).
+        if !FlightSchedulingSystem.canReach(aircraft, route: r, catalog: catalog) {
+            return CommandRejection(code: "route.unreachableFromLocation",
+                                    message: "A \(spec.model) at \(aircraft.location) cannot reach \(r.origin) or \(r.destination)")
         }
         return nil
     }

@@ -20,14 +20,30 @@ public struct CompetitorAISystem: SimulationSystem {
         for airlineID in state.orderedAirlineIDs {
             guard let airline = state.airlines[airlineID],
                   airline.kind == .ai, airline.status == .active,
-                  let profile = airline.aiProfile,
-                  (state.clock.now.dayIndex + airlineID.raw)
-                      % Int64(tuning.decisionIntervalDays) == 0
-            else { continue }
+                  let profile = airline.aiProfile else { continue }
+            guard (state.clock.now.dayIndex + airlineID.raw)
+                    % Int64(tuning.decisionIntervalDays) == 0 else {
+                retryRefusedClosures(airlineID, profile: profile, state: &state,
+                                     context: context, tuning: tuning)
+                continue
+            }
             decide(airlineID: airlineID, profile: profile,
                    state: &state, context: context, tuning: tuning)
         }
     }
+
+    // MARK: Tuning constants (rival behaviour, not content)
+
+    /// Largest step a fare takes back toward the archetype's own fare in one
+    /// decision: about a month from the deepest cut (0.6 of reference) to
+    /// the low-cost fare, so a recovery reads as a recovery, not a jump.
+    static let fareRecoveryStep = 0.10
+    /// A fare already within this of where it would recover to is left
+    /// alone, so pricing does not chase cents.
+    static let fareRecoveryDeadband = 0.02
+    /// Seats a route must have put on sale over the last and current month
+    /// before its recent load factor is trusted over its lifetime one.
+    static let minimumRecentSeats: Int64 = 500
 
     // MARK: Decision procedure (priority-ordered)
 
@@ -38,10 +54,7 @@ public struct CompetitorAISystem: SimulationSystem {
         // 1. Survival: low reserves alone are not a reason to liquidate a
         // cash-generating network. Include principal repayments, but exclude
         // aircraft sales and loan proceeds from recurring cash generation.
-        let latest = state.finance.byAirline[airlineID]?.latest
-        let recurringCash = latest.map { $0.netProfit + $0.total(.loanPrincipal) }
-        if runway < tuning.retrenchRunwayMonths,
-           state.ledger.balance(of: airlineID) < .zero || (recurringCash.map { $0 < .zero } ?? true) {
+        if isDistressed(airlineID, runway: runway, state: state, tuning: tuning) {
             retrench(airlineID, state: &state, context: context)
             return
         }
@@ -52,16 +65,38 @@ public struct CompetitorAISystem: SimulationSystem {
         // the airline's pricing for good (AE-040, BUG-053: SwiftJet's
         // fourth turboprop at Osaka had nowhere to go, and the airline
         // never answered an undercut on Tokyo–Osaka).
+        //
+        // An airframe with nowhere to go at all — no hot route it can serve
+        // and no market worth opening from where it stands — is handed back
+        // or sold, as `retrench` would. Only retrench used to shed idle
+        // metal, and a profitable airline never retrenches: the audit
+        // watched TerraLink keep a leased regional jet idle at Jakarta for
+        // three years at $315k a month, and that one airframe also froze
+        // every further acquisition (growth waits for a fully placed fleet).
         if let idle = state.fleet(of: airlineID).first(where: {
             $0.isOperational && $0.assignedRoute == nil && $0.activeFlight == nil
-        }), employ(idle, airlineID: airlineID, profile: profile,
-                   state: &state, context: context, tuning: tuning) {
-            return
+        }) {
+            switch employ(idle, airlineID: airlineID, profile: profile,
+                          state: &state, context: context, tuning: tuning) {
+            case .employed:
+                return
+            case .nowhereToGo:
+                shed(idle, airlineID: airlineID, state: &state, context: context)
+            case .refused:
+                break
+            }
         }
 
+        // Whether another airframe can come this decision: the request a
+        // route makes by flying one trip above its capacity is only worth
+        // its slots while it can be answered.
+        let latestNet = state.finance.byAirline[airlineID]?.latest?.netProfit ?? .zero
+        let canGrow = runway >= profile.expandRunwayMonths && latestNet >= .zero
+            && state.fleet(of: airlineID).count < tuning.maxFleetPerAirline
+
         // 3. Tune the network: pricing responses and frequency.
-        manageRoutes(airlineID, profile: profile, state: &state,
-                     context: context, tuning: tuning)
+        manageRoutes(airlineID, profile: profile, canAnswerRequests: canGrow,
+                     state: &state, context: context, tuning: tuning)
 
         // 4. Grow when healthy — and only by an outlay that leaves the
         // airline above its own retrench line. AE-041 measured the
@@ -70,17 +105,25 @@ public struct CompetitorAISystem: SimulationSystem {
         // closing the full, earning route it had just opened and selling
         // the airframe it had just bought, in 143 of 150 campaigns
         // (BUG-054, docs/AE041_ECONOMIC_CREDIBILITY.md §3).
-        if runway >= profile.expandRunwayMonths,
+        if canGrow,
            // Cash reserves alone do not make another aircraft productive.
            // Keep managing routes above, but place existing aircraft and
            // cover operating/financing costs before adding more obligations.
-           state.fleet(of: airlineID).allSatisfy({ $0.assignedRoute != nil }),
-           (state.finance.byAirline[airlineID]?.latest?.netProfit ?? .zero) >= .zero,
-           state.fleet(of: airlineID).count < tuning.maxFleetPerAirline {
+           state.fleet(of: airlineID).allSatisfy({ $0.assignedRoute != nil }) {
             acquireAircraft(airlineID, profile: profile, state: &state,
-                            context: context,
+                            context: context, tuning: tuning,
                             cashFloor: Money(rounding: monthlyCosts * profile.expandRunwayMonths))
         }
+    }
+
+    /// Short of cash and not generating any: the retrench line.
+    private func isDistressed(_ airlineID: AirlineID, runway: Double,
+                              state: GameState, tuning: AITuning) -> Bool {
+        let latest = state.finance.byAirline[airlineID]?.latest
+        let recurringCash = latest.map { $0.netProfit + $0.total(.loanPrincipal) }
+        return runway < tuning.retrenchRunwayMonths
+            && (state.ledger.balance(of: airlineID) < .zero
+                || (recurringCash.map { $0 < .zero } ?? true))
     }
 
     // MARK: Health
@@ -115,59 +158,129 @@ public struct CompetitorAISystem: SimulationSystem {
 
     private func retrench(_ airlineID: AirlineID, state: inout GameState,
                           context: SimContext) {
-        // Close the biggest loss-maker (closed month figures) — among the
-        // routes that flew a closed month. A route opened in the last days
-        // of a month has a closed month of costs and no revenue, and read
-        // as the worst loss-maker while it was flying full (BUG-054).
-        let routes = state.routes(of: airlineID).filter { $0.economicsLastMonth.revenueCents > 0 }
-        if let worst = routes.min(by: {
-            $0.economicsLastMonth.directOperatingProfit < $1.economicsLastMonth.directOperatingProfit
-        }), worst.economicsLastMonth.directOperatingProfit < .zero {
-            issue(CloseRouteCommand(airline: airlineID, route: worst.id),
-                  state: &state, context: context)
+        if let worst = worstLossMaker(airlineID, state: state) {
+            closeRoute(worst, airlineID: airlineID, state: &state, context: context)
         }
         // Shed idle metal: return leases, sell owned.
         for aircraft in state.fleet(of: airlineID)
         where aircraft.assignedRoute == nil && aircraft.isOperational
             && aircraft.activeFlight == nil {
-            if aircraft.ownership.isLeased {
-                issue(ReturnLeasedAircraftCommand(lessee: airlineID, aircraftID: aircraft.id),
-                      state: &state, context: context)
-            } else {
-                issue(SellAircraftCommand(seller: airlineID, aircraftID: aircraft.id),
-                      state: &state, context: context)
-            }
+            shed(aircraft, airlineID: airlineID, state: &state, context: context)
+        }
+    }
+
+    /// The biggest loss-maker (closed month figures) — among the routes
+    /// that flew a closed month. A route opened in the last days of a month
+    /// has a closed month of costs and no revenue, and read as the worst
+    /// loss-maker while it was flying full (BUG-054). Nil when none lost.
+    private func worstLossMaker(_ airlineID: AirlineID, state: GameState) -> Route? {
+        let routes = state.routes(of: airlineID).filter { $0.economicsLastMonth.revenueCents > 0 }
+        guard let worst = routes.min(by: {
+            $0.economicsLastMonth.directOperatingProfit < $1.economicsLastMonth.directOperatingProfit
+        }), worst.economicsLastMonth.directOperatingProfit < .zero else { return nil }
+        return worst
+    }
+
+    /// Returns a lease or sells an owned airframe.
+    private func shed(_ aircraft: Aircraft, airlineID: AirlineID,
+                      state: inout GameState, context: SimContext) {
+        if aircraft.ownership.isLeased {
+            issue(ReturnLeasedAircraftCommand(lessee: airlineID, aircraftID: aircraft.id),
+                  state: &state, context: context)
+        } else {
+            issue(SellAircraftCommand(seller: airlineID, aircraftID: aircraft.id),
+                  state: &state, context: context)
+        }
+    }
+
+    /// Closes a route the AI has decided to leave. The AI decides at
+    /// midnight, and full days of rotations run past it
+    /// (`FlightSchedulingSystem`), so a busy route can still have a flight
+    /// in the air and the close is refused. It used to be retried only at
+    /// the next weekly decision, flying a loss-maker at full frequency in
+    /// between; now the route drops to one rotation (always allowed) and
+    /// `retryRefusedClosures` tries again the next day.
+    @discardableResult
+    private func closeRoute(_ route: Route, airlineID: AirlineID,
+                            state: inout GameState, context: SimContext) -> Bool {
+        if issue(CloseRouteCommand(airline: airlineID, route: route.id),
+                 state: &state, context: context) { return true }
+        if route.dailyRoundTrips > 1 {
+            issue(SetRouteFrequencyCommand(airline: airlineID, route: route.id,
+                                           dailyRoundTrips: 1),
+                  state: &state, context: context)
+        }
+        return false
+    }
+
+    /// Between decisions: closes a route the AI already tried to close — it
+    /// sits at the one rotation `closeRoute` left it at, and the rule that
+    /// closed it still holds (the load rule in `manageRoutes`, or the worst
+    /// loss-maker of an airline still in distress).
+    private func retryRefusedClosures(_ airlineID: AirlineID, profile: AIProfile,
+                                      state: inout GameState, context: SimContext,
+                                      tuning: AITuning) {
+        let candidates = state.routes(of: airlineID).filter {
+            $0.dailyRoundTrips == 1 && $0.isOperating
+                && $0.economicsLastMonth.directOperatingProfit < .zero
+        }
+        guard !candidates.isEmpty else { return }
+        let distressed = isDistressed(
+            airlineID, runway: cashRunwayMonths(airlineID, state: state, context: context),
+            state: state, tuning: tuning)
+        let worst = distressed ? worstLossMaker(airlineID, state: state)?.id : nil
+        for route in candidates {
+            let losingOnLoad = route.stats.seatsFlown > 500
+                && Self.recentLoadFactor(of: route) < tuning.shrinkLoadFactor
+            guard losingOnLoad || route.id == worst else { continue }
+            issue(CloseRouteCommand(airline: airlineID, route: route.id),
+                  state: &state, context: context)
         }
     }
 
     // MARK: Network
 
-    /// Returns whether the airframe was put to work.
-    @discardableResult
+    /// What a decision slot did with an idle airframe.
+    enum EmployOutcome {
+        case employed
+        /// A place existed, but the command for it was refused.
+        case refused
+        /// No hot route it can serve and no market worth opening from
+        /// where it stands.
+        case nowhereToGo
+    }
+
     private func employ(_ aircraft: Aircraft, airlineID: AirlineID, profile: AIProfile,
-                        state: inout GameState, context: SimContext, tuning: AITuning) -> Bool {
+                        state: inout GameState, context: SimContext,
+                        tuning: AITuning) -> EmployOutcome {
         // Prefer thickening an existing route that is running hot — but only
         // one whose assigned aircraft cannot already fly its frequency. A
         // route pinned at full load is hot forever, and a route at the
         // frequency cap absorbed every airframe its airline ever bought:
         // measured over five years, no rival opened a second route and one
         // carried sixteen aircraft on a pair that could use ten
-        // (docs/RIVAL_PRESSURE_AUDIT.md §3, BUG-042).
+        // (docs/RIVAL_PRESSURE_AUDIT.md §3, BUG-042). The first such route
+        // this airframe can actually serve: asking only of the first hot
+        // route skipped a second one it could fly and opened a new market
+        // instead.
+        var placeExisted = false
         if let hot = state.routes(of: airlineID).first(where: {
-            $0.stats.loadFactor > tuning.expandLoadFactor && $0.stats.seatsFlown > 0
+            isHot($0, tuning: tuning)
                 && routeNeedsAnotherAircraft($0, state: state, context: context)
-        }), routeServableBy(aircraft, route: hot, state: state, context: context) {
-            return issue(AssignAircraftToRouteCommand(airline: airlineID, route: hot.id,
-                                                      aircraftID: aircraft.id),
-                         state: &state, context: context)
+                && routeServableBy(aircraft, route: $0, state: state, context: context)
+        }) {
+            placeExisted = true
+            if issue(AssignAircraftToRouteCommand(airline: airlineID, route: hot.id,
+                                                  aircraftID: aircraft.id),
+                     state: &state, context: context) { return .employed }
         }
         // Otherwise open the best new market from an airport we sit at.
-        guard let spec = context.catalog.aircraftType(aircraft.typeCode) else { return false }
+        guard let spec = context.catalog.aircraftType(aircraft.typeCode) else { return .refused }
         let airline = state.airlines[airlineID]!
         guard let candidate = bestMarket(from: aircraft.location, airline: airline,
                                          spec: spec, profile: profile,
                                          state: state, context: context, tuning: tuning)
-        else { return false }
+        else { return placeExisted ? .refused : .nowhereToGo }
         let reference = DemandSystem.referenceFare(
             distanceKm: candidate.distanceKm, tuning: context.catalog.tuning.demand)
         let fare = Money(rounding: reference * profile.priceFactor)
@@ -185,9 +298,35 @@ public struct CompetitorAISystem: SimulationSystem {
                                                    aircraftID: aircraft.id),
                       state: &state, context: context)
             }
-            return true
+            return .employed
         }
-        return false
+        return .refused
+    }
+
+    /// A route running full enough to want more: on its recent load factor
+    /// (`recentLoadFactor`), with some flying behind it.
+    private func isHot(_ route: Route, tuning: AITuning) -> Bool {
+        route.stats.seatsFlown > 0
+            && Self.recentLoadFactor(of: route) > tuning.expandLoadFactor
+    }
+
+    /// The load factor the AI steers frequency and aircraft by: the last
+    /// closed month and the month so far together, once they have put
+    /// `minimumRecentSeats` on sale; the lifetime figure before that (a new
+    /// route, or a save from before monthly seats were tracked).
+    ///
+    /// It used to be the lifetime figure alone, which on a mature route
+    /// barely moves: measured over five years, a pair whose last quarter
+    /// ran at 0.67 still read 0.92 and kept gaining rotations, one whose
+    /// last quarter ran at 0.95 read 0.80 and gained nothing, and the
+    /// shrink-and-close rule could never fire on a route that was once
+    /// healthy.
+    static func recentLoadFactor(of route: Route) -> Double {
+        let seats = route.economicsLastMonth.seatsFlown + route.economicsThisMonth.seatsFlown
+        guard seats >= minimumRecentSeats else { return route.stats.loadFactor }
+        let passengers = route.economicsLastMonth.passengers
+            + route.economicsThisMonth.passengers
+        return Double(passengers) / Double(seats)
     }
 
     /// One airport considered from where an airframe sits: scored, or the
@@ -485,87 +624,181 @@ public struct CompetitorAISystem: SimulationSystem {
     private func routeNeedsAnotherAircraft(_ route: Route, state: GameState,
                                            context: SimContext) -> Bool {
         let assigned = route.assignedAircraft.sorted().compactMap { state.aircraft[$0] }
-        guard let first = assigned.first,
-              let spec = context.catalog.aircraftType(first.typeCode) else { return true }
-        let perAircraft = FlightSchedulingSystem.roundTripsPerAircraftPerDay(
-            distanceKm: route.distanceKm, spec: spec, ops: context.catalog.tuning.ops)
-        guard perAircraft > 0 else { return false }
-        return perAircraft * assigned.count < route.dailyRoundTrips
+        guard !assigned.isEmpty else { return true }
+        // Each airframe at its own type's capacity, as the scheduler sums
+        // them (`rotationCapacity`). Multiplying the first airframe's capacity
+        // by the fleet count overstated a mixed route — 3 + 1 read as 6 — and
+        // left a hot route short. Airframes still on order count here, unlike
+        // in the scheduler: one is already coming, so do not buy another.
+        let capacity = assigned.reduce(0) { total, aircraft in
+            guard let spec = context.catalog.aircraftType(aircraft.typeCode) else { return total }
+            return total + FlightSchedulingSystem.roundTripsPerDay(
+                spec: spec, on: route, state: state, catalog: context.catalog)
+        }
+        guard capacity > 0 else { return false }
+        return capacity < route.dailyRoundTrips
     }
 
     private func routeServableBy(_ aircraft: Aircraft, route: Route,
                                  state: GameState, context: SimContext) -> Bool {
         guard let spec = context.catalog.aircraftType(aircraft.typeCode) else { return false }
+        return routeServable(by: spec, from: aircraft.location, route: route,
+                             state: state, context: context)
+    }
+
+    /// Whether an airframe of `spec` standing at `location` could be
+    /// assigned to `route`: the assignment validator's own checks, asked
+    /// first so a slot is never spent on a refusal.
+    private func routeServable(by spec: AircraftTypeSpec, from location: AirportCode,
+                               route: Route, state: GameState,
+                               context: SimContext) -> Bool {
+        let catalog = context.catalog
         if route.distanceKm > spec.rangeKm { return false }
         for end in [route.origin, route.destination] {
-            guard let airport = context.catalog.airport(end) else { return false }
+            guard let airport = catalog.airport(end) else { return false }
             if airport.runwayClass < spec.runwayRequirement { return false }
         }
         // The assignment validator refuses a round trip longer than the
-        // day; asking first keeps the slot from being spent on a refusal.
-        return FlightSchedulingSystem.roundTripsPerDay(spec: spec, on: route, state: state,
-                                                       catalog: context.catalog) > 0
+        // day, and an airframe that cannot get to either end (CORESIM-01).
+        guard FlightSchedulingSystem.roundTripsPerDay(spec: spec, on: route, state: state,
+                                                      catalog: catalog) > 0 else { return false }
+        if route.servesAirport(location) { return true }
+        guard let here = catalog.airport(location) else { return false }
+        return [route.origin, route.destination].contains { end in
+            guard let there = catalog.airport(end) else { return false }
+            return Geo.distanceKm(from: here.coordinate, to: there.coordinate) <= spec.rangeKm
+        }
     }
 
+    /// `canAnswerRequests`: whether another airframe can come this
+    /// decision (fleet cap, runway, a non-losing month).
     private func manageRoutes(_ airlineID: AirlineID, profile: AIProfile,
+                              canAnswerRequests: Bool,
                               state: inout GameState, context: SimContext,
                               tuning: AITuning) {
         for route in state.routes(of: airlineID) {
-            // Pricing response to competitors on the same market — the ones
-            // actually flying it. An empty route's fare sells no seats, and
-            // answering it let a player crash a rival's fare with a route it
-            // never put an aircraft on.
-            let rivals = state.routes.values.filter {
-                $0.airline != airlineID && $0.isOperating
-                    && $0.sameMarket(origin: route.origin, destination: route.destination)
-            }
-            if let cheapest = rivals.map(\.ticketPrice).min(),
-               cheapest.asDouble < route.ticketPrice.asDouble
-                   * (1 - tuning.undercutResponseThreshold) {
-                let reference = DemandSystem.referenceFare(
-                    distanceKm: route.distanceKm, tuning: context.catalog.tuning.demand)
-                let response = Money(rounding: profile.priceResponse(
-                    referenceFare: reference, competitorFare: cheapest.asDouble))
-                if response != route.ticketPrice {
-                    issue(SetRoutePriceCommand(airline: airlineID, route: route.id,
-                                               ticketPrice: response),
-                          state: &state, context: context)
+            // A route left with no aircraft — its airframes retired, sold or
+            // handed back — carries nobody, yet holds its slots at both ends
+            // and draws route payroll. Nothing used to close it: retrench
+            // looks only at routes with revenue, the load rule needs flying,
+            // and an empty route's direct profit is zero, not negative.
+            // Crew it with an idle airframe that can serve it, or leave it.
+            guard route.isOperating else {
+                if let idle = state.fleet(of: airlineID).first(where: {
+                    $0.isOperational && $0.assignedRoute == nil && $0.activeFlight == nil
+                        && routeServableBy($0, route: route, state: state, context: context)
+                }), issue(AssignAircraftToRouteCommand(airline: airlineID, route: route.id,
+                                                       aircraftID: idle.id),
+                          state: &state, context: context) {
+                    continue
                 }
+                closeRoute(route, airlineID: airlineID, state: &state, context: context)
+                continue
             }
+
+            priceRoute(route, airlineID: airlineID, profile: profile,
+                       state: &state, context: context, tuning: tuning)
 
             // Frequency only within what the airframes can rotate. A hot
             // route used to climb a trip a week to the cap of 20 whatever was
             // assigned — one aeroplane flying three trips held the slots of
             // twenty at both ends. One trip above capacity is allowed: it is
             // the request `employ` answers with the next airframe
-            // (`routeNeedsAnotherAircraft`). Anything beyond that is handed
-            // back.
+            // (`routeNeedsAnotherAircraft`) — but only while one can come.
+            // At the fleet cap, or while the airline cannot grow, the extra
+            // trip flies nothing (demand prices `flyableRoundTrips`) and
+            // only kept two movements a day at each end from everyone else.
+            // Anything beyond that is handed back.
             let capacity = FlightSchedulingSystem.rotationCapacity(
                 route: route, state: state, catalog: context.catalog)
-            if capacity > 0, route.dailyRoundTrips > capacity + 1 {
+            let ceiling = capacity + (canAnswerRequests ? 1 : 0)
+            if capacity > 0, route.dailyRoundTrips > ceiling {
                 issue(SetRouteFrequencyCommand(airline: airlineID, route: route.id,
-                                               dailyRoundTrips: capacity + 1),
+                                               dailyRoundTrips: ceiling),
                       state: &state, context: context)
                 continue
             }
 
-            // Frequency: push winners, trim losers.
+            // Frequency: push winners, trim losers — on the recent load
+            // factor, not the lifetime one (`recentLoadFactor`).
             guard route.stats.seatsFlown > 500 else { continue }
-            if route.stats.loadFactor > tuning.expandLoadFactor,
-               route.dailyRoundTrips < 20, route.dailyRoundTrips <= capacity {
+            let load = Self.recentLoadFactor(of: route)
+            if load > tuning.expandLoadFactor,
+               route.dailyRoundTrips < 20, route.dailyRoundTrips < ceiling {
                 issue(SetRouteFrequencyCommand(airline: airlineID, route: route.id,
                                                dailyRoundTrips: route.dailyRoundTrips + 1),
                       state: &state, context: context)
-            } else if route.stats.loadFactor < tuning.shrinkLoadFactor {
+            } else if load < tuning.shrinkLoadFactor {
                 if route.dailyRoundTrips > 1 {
                     issue(SetRouteFrequencyCommand(airline: airlineID, route: route.id,
                                                    dailyRoundTrips: route.dailyRoundTrips - 1),
                           state: &state, context: context)
                 } else if route.economicsLastMonth.directOperatingProfit < .zero {
-                    issue(CloseRouteCommand(airline: airlineID, route: route.id),
-                          state: &state, context: context)
+                    closeRoute(route, airlineID: airlineID, state: &state, context: context)
                 }
             }
+        }
+    }
+
+    /// The fare: answer an undercut, and take a cut back once the reason
+    /// for it has gone.
+    ///
+    /// Fares are compared as the demand engine prices them — ticket price
+    /// times cabin yield (`DemandSystem.cabinYield`) — and a rival's fare
+    /// is read in this route's own cabin terms before the archetype's
+    /// response is applied. Comparing economy ticket prices let a
+    /// business-heavy cabin post a fare more than 12% "under" a rival while
+    /// charging more in effect, and the rival dumped its fare to its floor.
+    ///
+    /// A response only ever lowers the fare: the premium rule
+    /// (`max(1.1 × ref, 1.15 × competitor)`) could otherwise answer an
+    /// undercut with a rise.
+    ///
+    /// Recovery: a cut used to be permanent — nothing raised a fare again —
+    /// so one undercut for a week, then leaving, held a rival 30% under its
+    /// own fare for good. The fare now climbs back by at most
+    /// `fareRecoveryStep` a decision toward the archetype's own fare, or
+    /// toward its answer to whoever is still the cheapest on the pair if
+    /// that is lower. The answer to a standing competitor fare is a fixed
+    /// point of both branches, so the two do not oscillate.
+    private func priceRoute(_ route: Route, airlineID: AirlineID, profile: AIProfile,
+                            state: inout GameState, context: SimContext, tuning: AITuning) {
+        let catalog = context.catalog
+        // Competitors actually flying the pair: an empty route's fare sells
+        // no seats, and answering it let a player crash a rival's fare with
+        // a route it never put an aircraft on. In route-id order, so the
+        // floating-point minimum is the same every run.
+        let rivals = state.orderedRouteIDs.compactMap { state.routes[$0] }.filter {
+            $0.airline != airlineID && $0.isOperating
+                && $0.sameMarket(origin: route.origin, destination: route.destination)
+        }
+        let ownYield = DemandSystem.cabinYield(route: route, state: state, catalog: catalog)
+        let cheapest = rivals.map {
+            $0.ticketPrice.asDouble * DemandSystem.cabinYield(route: $0, state: state,
+                                                              catalog: catalog) / ownYield
+        }.min()
+        let reference = DemandSystem.referenceFare(distanceKm: route.distanceKm,
+                                                   tuning: catalog.tuning.demand)
+        let current = route.ticketPrice.asDouble
+        var fare: Double?
+        if let cheapest, cheapest < current * (1 - tuning.undercutResponseThreshold) {
+            let response = profile.priceResponse(referenceFare: reference,
+                                                 competitorFare: cheapest)
+            if response < current { fare = response }
+        } else {
+            let own = reference * profile.priceFactor
+            let recovery = cheapest.map {
+                min(own, profile.priceResponse(referenceFare: reference, competitorFare: $0))
+            } ?? own
+            if recovery > current * (1 + Self.fareRecoveryDeadband) {
+                fare = min(recovery, current * (1 + Self.fareRecoveryStep))
+            }
+        }
+        guard let fare else { return }
+        let price = Money(rounding: fare)
+        if price != route.ticketPrice {
+            issue(SetRoutePriceCommand(airline: airlineID, route: route.id, ticketPrice: price),
+                  state: &state, context: context)
         }
     }
 
@@ -576,14 +809,23 @@ public struct CompetitorAISystem: SimulationSystem {
     /// month, or is borrowed for, as the archetype allows.
     private func acquireAircraft(_ airlineID: AirlineID, profile: AIProfile,
                                  state: inout GameState, context: SimContext,
-                                 cashFloor: Money) {
+                                 tuning: AITuning, cashFloor: Money) {
         let catalog = context.catalog
-        // Cheapest type in the preferred categories (deterministic order).
+        // Cheapest type in the preferred categories (deterministic order)
+        // that has somewhere to go from home, where it is delivered: a hot
+        // route asking for an airframe it can serve, or a market worth
+        // opening. The cheapest type was bought regardless, and an airframe
+        // with nowhere to go sat idle on its lease (the audit's AV90 at
+        // Jakarta: five markets served, eleven out of its range).
+        let airline = state.airlines[airlineID]!
         let candidates = catalog.orderedAircraftTypeCodes
             .compactMap { catalog.aircraftTypes[$0] }
             .filter { profile.preferredCategories.contains($0.category) }
             .sorted { ($0.listPrice, $0.code) < ($1.listPrice, $1.code) }
-        guard let type = candidates.first else { return }
+        guard let type = candidates.first(where: { spec in
+            hasDestination(spec, at: airline.homeAirport, airline: airline,
+                           profile: profile, state: state, context: context, tuning: tuning)
+        }) else { return }
         let balance = state.ledger.balance(of: airlineID)
 
         if profile.prefersLeasing, balance - type.leaseMonthly >= cashFloor {
@@ -606,7 +848,6 @@ public struct CompetitorAISystem: SimulationSystem {
         // debt, sized to the purchase as before (the leveraged archetypes'
         // growth is what the campaign twins and journeys are pinned on).
         guard balance < price else { return }
-        let airline = state.airlines[airlineID]!
         let need = price - balance + Money(rounding: price.asDouble * 0.2)
         guard need > .zero,
               CreditMath.debtRatio(of: airline, state: state, additional: need)
@@ -617,6 +858,25 @@ public struct CompetitorAISystem: SimulationSystem {
                                              ageYears: profile.usedAgeYears),
                       state: &state, context: context)
         }
+    }
+
+    /// Whether a new airframe of `spec` at `location` would have work: a
+    /// hot route that needs another airframe and that it could serve, or
+    /// a scored market from there.
+    private func hasDestination(_ spec: AircraftTypeSpec, at location: AirportCode,
+                                airline: Airline, profile: AIProfile, state: GameState,
+                                context: SimContext, tuning: AITuning) -> Bool {
+        if state.routes(of: airline.id).contains(where: {
+            isHot($0, tuning: tuning)
+                && routeNeedsAnotherAircraft($0, state: state, context: context)
+                && routeServable(by: spec, from: location, route: $0,
+                                 state: state, context: context)
+        }) { return true }
+        return Self.candidateMarkets(from: location, airline: airline, spec: spec,
+                                     profile: profile, state: state,
+                                     catalog: context.catalog, tuning: tuning,
+                                     basis: rankingBasis)
+            .contains { $0.score != nil }
     }
 
     /// Runs a command through its own validator — the same path as the

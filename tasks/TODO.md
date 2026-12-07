@@ -1,5 +1,15 @@
 # Airline Empire — TODO
 
+## Whole-game audit and fixes - 6 December 2026
+
+Ten audits, 166 findings, no P0. Record: [GAME_AUDIT_2026-12-06.md](../docs/GAME_AUDIT_2026-12-06.md); reports in `docs/audit-2026-12-06/`. Branch `claude/full-audit-fixes`, PR #57.
+
+- [x] Audit every area; fix every P1/P2 and almost every P3 (partials listed in the record).
+- [x] Fix the red `Launch safety` on main (CI-01 StoreKit flake) and the CI gaps (CI-02..13).
+- [ ] Owner: decide on "Switch to Lifetime" in Settings (MON-10) and on SHELL-07 (iOS 18 adaptive iPad tabs).
+- [ ] Owner: device checks listed at the end of the record (offline renewal, hub memory graph, XS/11 frame time, AirPods on the menu, map VoiceOver).
+- [ ] Re-capture store screenshots after merge if the light-mode colour change is wanted in the listing.
+
 ## Whole-game audit and iPhone Duo - 18 October 2026
 
 The complete, ranked list of what to fix and build is [GAME_AUDIT_2026-10-18.md](../docs/GAME_AUDIT_2026-10-18.md). iPhone Duo support: [IPHONE_DUO.md](../docs/IPHONE_DUO.md), merged in PR #52. Audit fixes wave 1 (simulation, saves, screens, 3D hub performance, purchases, privacy, CI): PR #53, merged with every iPhone, iPad and Duo lane green.

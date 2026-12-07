@@ -30,6 +30,12 @@ struct MapHomeBriefing: View {
     @Environment(GameController.self) private var controller
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Compact height is an iPhone on its side: about 375pt for the whole
+    /// screen. The briefing keeps its move and its state there and drops the
+    /// first-flight progress strip and the inline route candidates — the
+    /// move row already opens the best candidate, and with them the strip
+    /// alone covered a third of the map (audit app-map MAP-07).
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     let snapshot: GameState
     /// Raise the full briefing — the dashboard, as a sheet over the world.
@@ -56,11 +62,14 @@ struct MapHomeBriefing: View {
     var body: some View {
         let facts = self.facts
         let move = currentMove
+        let compactHeight = verticalSizeClass == .compact
         return VStack(alignment: .leading, spacing: AETheme.spacingS) {
-            FirstFlightProgress(compact: true)
+            if !compactHeight {
+                FirstFlightProgress(compact: true)
+            }
             if let move {
                 moveRow(move)
-                if !move.suggestions.isEmpty {
+                if !move.suggestions.isEmpty, !compactHeight {
                     suggestionRows(move.suggestions)
                 }
             }
@@ -194,8 +203,8 @@ struct MapHomeBriefing: View {
         guard let move = controller.homeNextMove else { return nil }
         if move.move == .startClock {
             if controller.speed == .paused {
-                return HomeNextMove(icon: "play.fill", title: "Paused - resume flights",
-                                    detail: "Run at 1x. Your schedule updates at midnight.", move: .startClock)
+                return HomeNextMove(icon: "play.fill", title: "Paused — resume flights",
+                                    detail: "Run at 1×. Your schedule updates at midnight.", move: .startClock)
             }
             return HomeNextMove(icon: "sunrise", title: "Waiting for your next flight",
                                 detail: "Advance to next morning to run the schedule. This moves game time forward.",

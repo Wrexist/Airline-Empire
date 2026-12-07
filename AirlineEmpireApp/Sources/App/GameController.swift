@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 import UIKit
 import AirlineEmpireCore
 
@@ -23,6 +24,11 @@ final class GameController {
     /// starts in) did not appear on the map until time ran.
     private(set) var mapRevision: UInt64 = 0
     private(set) var catalog: ContentCatalog?
+    /// Game Center's view of progress: `GameCenterCatalog.fingerprint` of
+    /// the published progression, assigned only when it changes. The app
+    /// scene observes this rather than `snapshot`, which it would otherwise
+    /// re-evaluate its whole body for, several times a second (SHELL-11).
+    private(set) var progressionFingerprint: Int?
     private(set) var recentEvents: [SimEvent] = []
     private(set) var speed: SimSpeed = .paused
     struct MapRouteRequest: Equatable {
@@ -39,7 +45,15 @@ final class GameController {
     }
     var hubRequest: HubRequest?
 
+    /// Asks the shell to present the hub. The hub is iOS 18 only and the app
+    /// still runs on 17 (HUB-08): every caller checks today, but a request
+    /// that slipped through would raise an empty full-screen cover with no
+    /// way out, so the request itself refuses rather than trusting callers.
+    /// A runtime check rather than `@available`: `AwayReportView` makes its
+    /// availability check one call up, in a helper the annotation would turn
+    /// into a compile error.
     func openHub(_ airport: AirportCode) {
+        guard #available(iOS 18.0, *) else { return }
         hubRequest = HubRequest(airport: airport)
     }
 
@@ -66,6 +80,19 @@ final class GameController {
     /// player looks when they want to know the state of their save, rather
     /// than as a modal attached to nothing they did.
     private(set) var quietSaveFailure: String?
+    /// Whether this game's saves are landing, as the session last published
+    /// it (CORE-01). A failing autosave used to stop at a string in Core that
+    /// nothing read; `SaveHealthBanner` raises `saveHealthWarning` instead.
+    private(set) var saveHealth: SaveHealth = .healthy
+    /// The failure count at which the player hid the warning, if they did.
+    /// It comes back after `saveWarningRepeatAfter` more failures: hiding a
+    /// banner must not mean never hearing that saving is still broken.
+    private var saveWarningDismissedAt: Int?
+    private static let saveWarningRepeatAfter = 5
+    @ObservationIgnored private var saveHealthTask: Task<Void, Never>?
+    /// True while a saved airline is read and decoded off the main actor.
+    /// The menu shows progress and holds its controls for it (SHELL-04).
+    private(set) var isLoading = false
     /// Why the last transition into a game failed, if it did. Founding used
     /// to fail through `assertionFailure`, which is a no-op in release — the
     /// button simply did nothing, forever.
@@ -118,8 +145,16 @@ final class GameController {
         self.savesDirectory = savesDirectory
         #endif
         let preferences = Preferences()
+        let feedback = Feedback(preferences: preferences)
+        // A setting takes effect on the sound already playing the moment it
+        // changes, from the one place every audio setting is written. It was
+        // eight `onChange`s on a Settings `List` section, whose rows — and so
+        // whose modifiers — exist only while scrolled into view (MGMT-06).
+        preferences.onAudioSettingsChanged = { [weak feedback] in
+            feedback?.settingsChanged()
+        }
         self.preferences = preferences
-        self.feedback = Feedback(preferences: preferences)
+        self.feedback = feedback
     }
 
 
@@ -142,8 +177,24 @@ final class GameController {
     /// never be continued, and on the free tier it held the one slot.
     func startAgain(fromCollapsed seed: UInt64) {
         let collapsed = activeSaveSlot
+        let leaving = session
+        let pendingSave = backgroundSaveWork
         quitToMenu()
-        if let collapsed { deleteSlot(collapsed) }
+        if let collapsed {
+            deleteSlot(collapsed)
+            // A background save still in flight (Control Centre pulled just
+            // before the tap makes the scene `.inactive`) recreated the slot
+            // directory after this deletion, and the collapsed airline came
+            // back on the menu — holding the free tier's only slot (CORE-12).
+            // Detaching first lets any autosave already running finish; then
+            // the slot is deleted again once nothing can write to it.
+            let store = FileSaveStore(rootDirectory: saveRoot)
+            Task {
+                await leaving?.detachSaveManager()
+                await pendingSave?.value
+                try? store.deleteSlot(collapsed)
+            }
+        }
         replaySeed = seed
     }
 
@@ -468,6 +519,17 @@ final class GameController {
                 let ceiling = eraCeiling
                 Task { await session.setProgressionCeiling(ceiling) }
             }
+            // The ceiling is an input to the derived models — the map's
+            // recommendation filter, the next move, the aircraft market's
+            // era — but `refresh` only invalidates when the tick or the event
+            // count moves. A paused game, which is how every game starts and
+            // loads, kept serving the old tier's advice to a player who had
+            // just bought Pro (SHELL-02).
+            invalidateCaches()
+            cachedRecommendationAirports = nil
+            mapRevision &+= 1
+            airportInvestmentRevision &+= 1
+            passengerExperienceRevision &+= 1
             if let snapshot { checkEraCeiling(snapshot) }
         }
     }
@@ -493,12 +555,12 @@ final class GameController {
     func startNewGame(airlineName: String, home: AirportCode, seed: UInt64,
                       scenario: ScenarioCode = "entrepreneur",
                       livery: Livery = .default) {
-        guard session == nil else { return }
+        guard session == nil, !isLoading else { return }
         startupFailure = nil
         clearSessionReport()
         let catalog: ContentCatalog
         do {
-            catalog = try ContentCatalog.loadBundled()
+            catalog = try Self.bundledCatalog()
         } catch {
             // Release builds do not trap on assertionFailure, so this used to
             // be a button that silently did nothing.
@@ -546,27 +608,76 @@ final class GameController {
         }
     }
 
+    /// Opens a saved airline.
+    ///
+    /// The file read, the envelope and payload decode, any migration, and
+    /// the content load all run off the main actor (SHELL-04 / CORE-04).
+    /// They ran on it when the player tapped Continue — the same freeze
+    /// `importCampaign` was moved off for — and a damaged latest generation
+    /// decoded more than once on the way to a backup.
     func loadGame(slot: String) {
-        guard session == nil else { return }
+        guard session == nil, !isLoading, !isImporting else { return }
         startupFailure = nil
         clearSessionReport()
-        do {
-            let catalog = try ContentCatalog.loadBundled()
-            let manager = makeSaveManager()
-            let result = try manager.load(slot: slot)
-            // The absence runs from when this generation was written. A
-            // recovered backup is older than its meta file, so it earns
-            // nothing rather than a gap the meta cannot vouch for.
-            let away = result.generation == 0
-                ? manager.store.meta(slot: slot)?.savedAt.map { Date().timeIntervalSince($0) }
-                : nil
-            begin(state: result.state, catalog: catalog, manager: manager,
-                  slot: slot, generation: result.generation, awaySeconds: away)
-        } catch {
-            // Reported on the menu, which has no rejection alert of its own —
-            // this used to be set and never shown to anyone (UI-004).
-            self.startupFailure = "That save could not be opened. It may have been written by a newer version of the game."
+        isLoading = true
+        let root = saveRoot
+        Task {
+            defer { self.isLoading = false }
+            do {
+                let opened = try await Task.detached(priority: .userInitiated) {
+                    () throws -> (result: LoadResult, catalog: ContentCatalog,
+                                  manager: SaveManager, away: Double?) in
+                    let catalog = try GameController.bundledCatalog()
+                    let manager = SaveManager(store: FileSaveStore(rootDirectory: root))
+                    let result = try manager.load(slot: slot)
+                    // The absence runs from when this generation was written.
+                    // A recovered backup is older than its meta file, so it
+                    // earns nothing rather than a gap the meta cannot vouch for.
+                    let away = result.generation == 0
+                        ? manager.store.meta(slot: slot)?.savedAt.map { Date().timeIntervalSince($0) }
+                        : nil
+                    return (result, catalog, manager, away)
+                }.value
+                // A game may have begun while this one was being read.
+                guard self.session == nil else { return }
+                self.begin(state: opened.result.state, catalog: opened.catalog,
+                           manager: opened.manager, slot: slot,
+                           generation: opened.result.generation, awaySeconds: opened.away)
+            } catch {
+                Self.logSaveProblem(error, while: "Opening a saved airline")
+                // Reported on the menu, which has no rejection alert of its
+                // own — this used to be set and never shown to anyone
+                // (UI-004). And it says what actually went wrong: every
+                // failure used to blame "a newer version of the game",
+                // checksum damage included.
+                self.startupFailure = Self.openFailureMessage(error)
+            }
         }
+    }
+
+    /// What the player reads when a save will not open: `SaveError`'s own
+    /// sentence, never a raw decoder dump (that goes to the log).
+    nonisolated static func openFailureMessage(_ error: any Error) -> String {
+        if let save = error as? SaveError, let text = save.errorDescription { return text }
+        return "That save could not be opened. Try again, or choose another airline."
+    }
+
+    /// The shipped content: the shared, already-parsed copy when there is
+    /// one (the default save codec checks every save against it, so it is
+    /// usually loaded by the time anything asks), otherwise a fresh load that
+    /// throws its real reason. Callable from any thread — the menu warms it
+    /// off the main actor.
+    nonisolated static func bundledCatalog() throws -> ContentCatalog {
+        if let shipped = ContentCatalog.shipped { return shipped }
+        return try ContentCatalog.loadBundled()
+    }
+
+    /// The technical account of a save or load failure, for the device log.
+    /// The player sees `SaveError.errorDescription` or `SaveFailure.message`.
+    nonisolated static func logSaveProblem(_ error: any Error, while action: String) {
+        let detail = (error as? SaveError)?.technicalDetail ?? String(describing: error)
+        Logger(subsystem: "com.airlineempire.persistence", category: "saves")
+            .error("\(action, privacy: .public) failed: \(detail, privacy: .public)")
     }
 
     /// Makes a loaded world the running game: a slot load and an import end
@@ -585,6 +696,7 @@ final class GameController {
             await session.setProgressionCeiling(self.eraCeiling)
             await session.attachSaveManager(manager, autosaveSlot: slot,
                                             autosaveEveryGameDays: 1)
+            self.watchSaveHealth(session)
             // Before anything subscribes: the time away is history by the
             // time the player sees the game, so its events go to the feed
             // ring and the account, never to banners or the speakers, and
@@ -596,6 +708,12 @@ final class GameController {
                 self.isCatchingUp = false
             }
             guard self.session === session else { return }
+            // The credited absence is in the world now; move the anchor past
+            // it, or a crash before the next autosave would reload this slot
+            // and credit the same absence twice (CORE-07).
+            if (report?.ticksRun ?? 0) > 0 {
+                _ = await self.save(session: session, slot: slot, announce: false)
+            }
             await self.subscribe()
             await self.refresh()
             if let report, report.isWorthShowing { self.awayReport = report }
@@ -627,7 +745,7 @@ final class GameController {
         startupFailure = nil
         clearSessionReport()
         do {
-            let catalog = try ContentCatalog.loadBundled()
+            let catalog = try GameController.bundledCatalog()
             let manager = makeSaveManager()
             let state = try manager.codec.decode(try Data(contentsOf: fileURL))
             let session = GameSession(state: state, systems: GamePipeline.standard(),
@@ -643,6 +761,7 @@ final class GameController {
                 await session.setProgressionCeiling(self.eraCeiling)
                 await session.attachSaveManager(manager, autosaveSlot: slot,
                                                 autosaveEveryGameDays: 1)
+                self.watchSaveHealth(session)
                 await self.subscribe()
                 await self.refresh()
                 self.setPumping(true)
@@ -656,18 +775,51 @@ final class GameController {
         startupFailure = nil
     }
 
+    /// The saved airlines, most recently played first (CORE-10). Reads the
+    /// store directly: building a `SaveManager` here parsed the whole
+    /// content catalog on the main actor just to list a directory.
     func availableSlots() -> [(slot: String, meta: SlotMeta?)] {
-        let manager = saveManager ?? makeSaveManager()
-        return manager.store.slots().map { ($0, manager.store.meta(slot: $0)) }
+        let store = saveManager?.store ?? FileSaveStore(rootDirectory: saveRoot)
+        return Self.newestFirst(store.slots().map { ($0, store.meta(slot: $0)) })
     }
 
+    /// Slots ordered by when they were last saved, newest first; a slot
+    /// whose meta cannot say goes last. The store sorts by name, which is a
+    /// UUID — an arbitrary order for a player with several airlines.
+    nonisolated static func newestFirst(_ entries: [(slot: String, meta: SlotMeta?)])
+        -> [(slot: String, meta: SlotMeta?)] {
+        entries.sorted { lhs, rhs in
+            switch (lhs.meta?.savedAt, rhs.meta?.savedAt) {
+            case let (left?, right?) where left != right: left > right
+            case (.some, nil): true
+            case (nil, .some): false
+            default: lhs.slot < rhs.slot
+            }
+        }
+    }
+
+    /// A copy of the campaign to keep outside the app.
+    ///
+    /// Checked as a save is checked (CORE-09). It used to encode whatever
+    /// the session held, so in the one situation export exists for — saves
+    /// failing — it could produce a file import would then refuse.
     func exportCampaign() async throws -> CampaignDocument {
         guard let session else { throw CocoaError(.fileNoSuchFile) }
         let state = await session.snapshot
         // With the catalog, the envelope records the content version the
         // campaign was played on, as every save now does, instead of "0".
         let catalog = self.catalog
-        let data = try await Task.detached { try JSONSaveCodec(catalog: catalog).encode(state) }.value
+        let root = saveRoot
+        let data = try await Task.detached { () throws -> Data in
+            let codec = JSONSaveCodec(catalog: catalog)
+            do {
+                try SaveManager(store: FileSaveStore(rootDirectory: root), codec: codec)
+                    .validate(state)
+            } catch SaveError.failedIntegrityCheck {
+                throw SaveError.corruptPayload("This airline failed its integrity check, so a backup made from it now could not be imported again. Your last good save is unchanged and still opens from the menu.")
+            }
+            return try codec.encode(state)
+        }.value
         return CampaignDocument(data: data)
     }
 
@@ -685,39 +837,52 @@ final class GameController {
     /// than being read back from the slot just written: a second decode on the
     /// main actor would have put half the freeze back.
     func importCampaign(from url: URL, access: ContentAccess) async throws {
-        guard session == nil, !isImporting,
+        guard session == nil, !isImporting, !isLoading,
               access.allowsNewSave(existingSaves: availableSlots().count) else {
             throw SaveError.corruptPayload("Keep your current campaign, or use Pro to keep more than one.")
         }
         isImporting = true
         defer { isImporting = false }
-        let manager = makeSaveManager()
-        let imported = try await Task.detached(priority: .userInitiated) {
-            () throws -> (slot: String, state: GameState, catalog: ContentCatalog) in
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            let limit = 32 * 1024 * 1024
-            let data = try handle.read(upToCount: limit + 1) ?? Data()
-            guard data.count <= limit else {
-                throw SaveError.corruptPayload("This file is too large to be an Airline Empire campaign.")
-            }
-            let state = try manager.codec.decode(data)
-            guard state.playerAirline != nil else {
-                throw SaveError.corruptPayload("This save does not contain a founded airline.")
-            }
-            let slot = UUID().uuidString.lowercased()
-            try manager.save(state, slot: slot)
-            let catalog = try ContentCatalog.loadBundled()
-            return (slot, state, catalog)
-        }.value
+        let root = saveRoot
+        let imported: (slot: String, state: GameState, catalog: ContentCatalog,
+                       manager: SaveManager)
+        do {
+            imported = try await Task.detached(priority: .userInitiated) {
+                () throws -> (slot: String, state: GameState, catalog: ContentCatalog,
+                              manager: SaveManager) in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let handle = try FileHandle(forReadingFrom: url)
+                defer { try? handle.close() }
+                let limit = 32 * 1024 * 1024
+                let data = try handle.read(upToCount: limit + 1) ?? Data()
+                guard data.count <= limit else {
+                    throw SaveError.corruptPayload("This file is too large to be an Airline Empire campaign.")
+                }
+                // Built here, not on the main actor: the default codec parses
+                // the shipped content on first use.
+                let manager = SaveManager(store: FileSaveStore(rootDirectory: root))
+                let state = try manager.codec.decode(data)
+                guard state.playerAirline != nil else {
+                    throw SaveError.corruptPayload("This save does not contain a founded airline.")
+                }
+                let slot = UUID().uuidString.lowercased()
+                try manager.save(state, slot: slot)
+                let catalog = try GameController.bundledCatalog()
+                return (slot, state, catalog, manager)
+            }.value
+        } catch {
+            // The menu shows `localizedDescription`, which `SaveError` keeps
+            // to a sentence (CORE-02); the decoder's account goes to the log.
+            Self.logSaveProblem(error, while: "Importing a campaign")
+            throw error
+        }
         // The slot is written either way; it is on the menu if a game began
         // in the meantime.
         guard session == nil else { return }
         startupFailure = nil
         clearSessionReport()
-        begin(state: imported.state, catalog: imported.catalog, manager: manager,
+        begin(state: imported.state, catalog: imported.catalog, manager: imported.manager,
               slot: imported.slot, generation: 0)
     }
 
@@ -746,10 +911,13 @@ final class GameController {
     }
 
     private func makeSaveManager() -> SaveManager {
-        let root = savesDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory,
-                                            in: .userDomainMask)[0]
+        SaveManager(store: FileSaveStore(rootDirectory: saveRoot))
+    }
+
+    private var saveRoot: URL {
+        savesDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory,
+                                                   in: .userDomainMask)[0]
             .appendingPathComponent("AirlineEmpire/saves", isDirectory: true)
-        return SaveManager(store: FileSaveStore(rootDirectory: root))
     }
 
     private func attachPersistence() async {
@@ -758,6 +926,60 @@ final class GameController {
         saveManager = manager
         await session.attachSaveManager(manager, autosaveSlot: activeSaveSlot,
                                         autosaveEveryGameDays: 1)
+        watchSaveHealth(session)
+    }
+
+    // MARK: Save health (CORE-01)
+
+    /// Follows the session's save health for as long as it is the game.
+    private func watchSaveHealth(_ session: GameSession) {
+        saveHealthTask?.cancel()
+        saveHealthTask = Task { [weak self] in
+            let updates = await session.saveHealthUpdates()
+            for await health in updates {
+                guard let self, self.session === session else { return }
+                self.applySaveHealth(health)
+            }
+        }
+    }
+
+    private func applySaveHealth(_ health: SaveHealth) {
+        if let failure = health.lastFailure {
+            // An explicit save reports (and logs) its own failure in `save`;
+            // an autosave has nobody to report to but Settings, the banner
+            // and the log.
+            if health.lastAttempt == .autosave {
+                if health.consecutiveFailures != saveHealth.consecutiveFailures {
+                    Logger(subsystem: "com.airlineempire.persistence", category: "saves")
+                        .error("Autosave failed \(health.consecutiveFailures, privacy: .public) time(s) in a row: \(failure.detail, privacy: .public)")
+                }
+                quietSaveFailure = Self.quietFailureText(failure)
+            }
+        } else {
+            quietSaveFailure = nil
+            saveWarningDismissedAt = nil
+        }
+        saveHealth = health
+    }
+
+    /// The failure worth a banner right now, or nil: two failures in a row,
+    /// or one no retry can fix, and not hidden by the player since.
+    var saveHealthWarning: SaveFailure? {
+        guard saveHealth.needsAttention, let failure = saveHealth.lastFailure else { return nil }
+        if let dismissed = saveWarningDismissedAt,
+           saveHealth.consecutiveFailures < dismissed + Self.saveWarningRepeatAfter {
+            return nil
+        }
+        return failure
+    }
+
+    func dismissSaveHealthWarning() {
+        saveWarningDismissedAt = saveHealth.consecutiveFailures
+    }
+
+    /// Settings' quiet line for a failed unannounced save.
+    nonisolated static func quietFailureText(_ failure: SaveFailure) -> String {
+        "The last automatic save did not complete. \(failure.message) \(failure.advice)"
     }
 
     /// Backgrounding: save, quietly. A failure here is recorded but never
@@ -774,15 +996,33 @@ final class GameController {
         guard let session, let slot = activeSaveSlot,
               backgroundSaveTask == .invalid else { return }
         let mark = saveMark(for: session)
-        guard mark == nil || mark != lastSavedMark else { return }
-        backgroundSaveTask = UIApplication.shared.beginBackgroundTask(withName: "Save campaign") {
+        guard mark == nil || mark != lastSavedMark else {
+            // Nothing to write, but the player was here until now. The meta's
+            // `savedAt` is where a cold relaunch measures the absence from,
+            // and leaving it at the last real save credited every minute
+            // spent in a paused game since as time away (SHELL-06, CORE-07).
+            let store = saveManager?.store ?? FileSaveStore(rootDirectory: saveRoot)
+            let now = Date()
+            Task.detached(priority: .utility) { try? store.touchMeta(slot: slot, savedAt: now) }
+            return
+        }
+        let identifier = UIApplication.shared.beginBackgroundTask(withName: "Save campaign") {
             MainActor.assumeIsolated { self.endBackgroundSave() }
         }
-        Task {
+        backgroundSaveTask = identifier
+        backgroundSaveWork = Task {
             _ = await self.save(session: session, slot: slot, announce: false, mark: mark)
-            self.endBackgroundSave()
+            // Only this save's own task: if it outlived its background time,
+            // the expiry handler already ended it, and the identifier now
+            // held may be a newer save's, which this must not cut short
+            // (CORE-13).
+            self.endBackgroundSave(identifier)
         }
     }
+
+    /// The background save in flight, if any, so leaving a slot for good can
+    /// wait for it (`startAgain`).
+    @ObservationIgnored private var backgroundSaveWork: Task<Void, Never>?
 
     /// What a save captured, in the two counters `refresh` already trusts to
     /// say whether the world changed: the tick, and the event count (every
@@ -806,8 +1046,9 @@ final class GameController {
                         events: snapshot.eventLog.totalCount)
     }
 
-    private func endBackgroundSave() {
+    private func endBackgroundSave(_ identifier: UIBackgroundTaskIdentifier? = nil) {
         guard backgroundSaveTask != .invalid else { return }
+        if let identifier, identifier != backgroundSaveTask { return }
         UIApplication.shared.endBackgroundTask(backgroundSaveTask)
         backgroundSaveTask = .invalid
     }
@@ -873,10 +1114,16 @@ final class GameController {
             // here regardless meant a failed autosave greeted the player with
             // a modal on return, attached to nothing they had done
             // (tasks/BUGS.md BUG-026).
+            //
+            // The advice follows the cause (CORE-08): "free some storage"
+            // only for a full disk, never for an integrity refusal that every
+            // retry will repeat. The technical account goes to the log.
+            let failure = SaveFailure(error)
+            Self.logSaveProblem(error, while: announce ? "Saving" : "Saving quietly")
             if announce {
-                lastSaveOutcome = .failed("Saving failed: \(error.localizedDescription)")
+                lastSaveOutcome = .failed("Saving failed. \(failure.message) \(failure.advice)")
             } else {
-                quietSaveFailure = error.localizedDescription
+                quietSaveFailure = Self.quietFailureText(failure)
             }
             return false
         }
@@ -891,6 +1138,12 @@ final class GameController {
     /// (tasks/BUGS.md BUG-003).
     func quitToMenu() {
         mapRouteRequest = nil
+        // Per-game presentation state, like the map request above. A cover
+        // torn down with its shell (the airline collapsing under an open hub)
+        // does not reliably write nil back through its binding, and the next
+        // airline's shell then opened straight into the old airport's hub —
+        // and held back its own away report while it did (SHELL-01).
+        hubRequest = nil
         pumpTask?.cancel()
         pumpTask = nil
         isPumping = false
@@ -903,6 +1156,7 @@ final class GameController {
         sessionCheckpoint = nil
         saveManager = nil
         snapshot = nil
+        progressionFingerprint = nil
         catalog = nil
         recentEvents = []
         speed = .paused
@@ -924,6 +1178,10 @@ final class GameController {
         // opens Settings to a warning that *this* one's autosave failed
         // (tasks/BUGS.md BUG-028) — the same leak class as BUG-013.
         quietSaveFailure = nil
+        saveHealthTask?.cancel()
+        saveHealthTask = nil
+        saveHealth = .healthy
+        saveWarningDismissedAt = nil
         lastSavedMark = nil
         lastSolvencyStage = .healthy
         pendingAudioEvents = []
@@ -1120,6 +1378,13 @@ final class GameController {
             self.quietEventsUntil = report?.end ?? self.quietEventsAfter
             await self.refresh()
             if let report, report.isWorthShowing { self.awayReport = report }
+            // As in `begin`: a crash before the next autosave must not credit
+            // this absence a second time from the old save's timestamp
+            // (CORE-07).
+            if (report?.ticksRun ?? 0) > 0, self.session === session,
+               let slot = self.activeSaveSlot {
+                _ = await self.save(session: session, slot: slot, announce: false)
+            }
         }
     }
 
@@ -1130,13 +1395,41 @@ final class GameController {
         return event.at > after && (quietEventsUntil.map { event.at <= $0 } ?? true)
     }
 
+    /// Whether the scene is active, as the scene-phase handler last said.
+    ///
+    /// The async tails of founding and loading start the pump themselves
+    /// (BUG-040), and used to do it whatever the phase: a player who left
+    /// during a long load's catch-up came back to a world that had been
+    /// running in the background. `setPumping` now asks this as well, so a
+    /// tail that finishes in the background leaves the clock stopped and the
+    /// return to `.active` starts it (SHELL-05). True until told otherwise,
+    /// so a controller with no scene (the unit tests) still runs.
+    @ObservationIgnored private var isSceneActive = true
+
+    /// The scene-phase handler's entry point: records the phase, then starts
+    /// or stops the pump to match.
+    func setSceneActive(_ active: Bool) {
+        isSceneActive = active
+        setPumping(active)
+    }
+
+    /// The most real time one pump step may hand the simulation.
+    ///
+    /// The pump wakes every 250 ms, so this is never reached while the app is
+    /// running. `ContinuousClock` counts device sleep, though, and the first
+    /// wake after a suspension could otherwise feed hours of absence at the
+    /// chosen speed — around the capped catch-up, which is the one path that
+    /// is meant to account for time away (SHELL-05).
+    private static let maxPumpStepSeconds: Double = 1
+
     /// Runs while the scene is active: feeds elapsed real time to the
     /// session ~4×/second and refreshes the snapshot.
     func setPumping(_ active: Bool) {
         pumpTask?.cancel()
         pumpTask = nil
-        isPumping = active && session != nil
-        guard active, session != nil else { return }
+        let run = active && isSceneActive && session != nil
+        isPumping = run
+        guard run else { return }
         // Prediction restarts from now, not from the publish before the
         // pause (see `predictedGameMinutes`).
         publishedAt = Date()
@@ -1144,13 +1437,17 @@ final class GameController {
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
+                // `try?` swallows the cancellation, so a cancelled loop used
+                // to run one more pump and refresh on every `.inactive`,
+                // every save-and-quit and every restart of the pump.
+                guard !Task.isCancelled else { return }
                 guard let self, let session = self.session else { return }
                 let now = ContinuousClock.now
                 let elapsed = last.duration(to: now)
                 last = now
                 let seconds = Double(elapsed.components.seconds)
                     + Double(elapsed.components.attoseconds) / 1e18
-                _ = await session.pump(elapsedSeconds: seconds)
+                _ = await session.pump(elapsedSeconds: min(seconds, Self.maxPumpStepSeconds))
                 await self.refresh()
             }
         }
@@ -1175,12 +1472,30 @@ final class GameController {
             ?? command.validate(state: snapshot, catalog: catalog)
     }
 
+    /// What `submit` returns when there is no game to submit to.
+    static let noGameRejection = CommandRejection(
+        code: "game.noSession",
+        message: "No airline is open right now. Open one from the menu and try again.")
+
     /// Submits a command. Returns the rejection if the command could not even
     /// be attempted, so a sheet can stay open and explain itself rather than
     /// dismissing into an alert the player may never see.
+    ///
+    /// Nil means "attempted": the command was handed to the session, and its
+    /// refusal, if any, arrives through `lastRejection`. Screens that wait
+    /// for one of the two treat nil as a promise, so nil is never returned
+    /// for a command that went nowhere (APP-OPS-06).
     @discardableResult
     func submit(_ command: any Command) -> CommandRejection? {
-        guard let session else { return nil }
+        // Not attempted, and said so. This used to be nil — "submitted" — and
+        // a sheet that outlived its game waited, disabled, for a result that
+        // could never come. Not raised through `reject`: there is no game to
+        // make a sound in or an alert to belong to.
+        guard let session else { return Self.noGameRejection }
+        // A new attempt starts from no refusal. A screen waits for a change
+        // in `lastRejection`, and one that equalled a refusal nobody cleared
+        // (an alert cannot present over a sheet) was no change at all.
+        if lastRejection != nil { lastRejection = nil }
         if let rejection = precheck(command) {
             reject(rejection)
             return rejection
@@ -1424,6 +1739,8 @@ final class GameController {
             }
             checkEraCeiling(state)
             checkSolvency(state)
+            let fingerprint = GameCenterCatalog.fingerprint(of: state.progression)
+            if fingerprint != progressionFingerprint { progressionFingerprint = fingerprint }
         }
         publishAudio(state)
     }
@@ -1535,6 +1852,11 @@ final class GameController {
 /// auto-pause, which `docs/CORE_LOOP.md` §2 specifies as settable. These are
 /// deliberately few: each one is a real choice, and defaults are what a first
 /// session should want.
+///
+/// Main-actor, like every reader it has: the views, the controller and the
+/// audio facade. That is what lets a setting change call straight into
+/// `Feedback` (`onAudioSettingsChanged`) without an actor hop.
+@MainActor
 @Observable
 final class Preferences {
     private enum Key {
@@ -1595,11 +1917,18 @@ final class Preferences {
     /// The resolved settings, for anything that needs to ask about gain.
     var audio: AudioSettings { audioSettings }
 
+    /// Told after every audio setting is written. `GameController` points
+    /// it at `Feedback.settingsChanged`, so a toggle reaches the sound already
+    /// playing however the setting was changed — not only while a particular
+    /// Settings row happens to be on screen (MGMT-06).
+    @ObservationIgnored var onAudioSettingsChanged: (() -> Void)?
+
     private func mutateAudio(_ change: (inout AudioSettings) -> Void) {
         var next = audioSettings
         change(&next)
         audioSettings = next
         next.write(to: DefaultsStore(defaults: defaults))
+        onAudioSettingsChanged?()
     }
 
     var masterVolume: Double {

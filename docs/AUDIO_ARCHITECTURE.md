@@ -345,9 +345,11 @@ The rule that keeps this honest: **nothing the simulation does on its own
 schedule may vibrate the phone.** Flights depart every few game-minutes and
 would turn a fast-forward into a massage.
 
-Generators are held and `prepare()`d rather than built per event — a
-`UIFeedbackGenerator` created at the moment of use fires late, which feels like
-lag rather than feedback.
+Generators are held rather than built per event — a `UIFeedbackGenerator`
+created at the moment of use fires late, which feels like lag rather than
+feedback. Each is re-`prepare()`d right after it fires: preparation lasts only
+seconds, so preparing everything once at activation bought nothing, while
+haptic cues come in runs.
 
 ---
 

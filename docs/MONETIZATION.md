@@ -50,7 +50,9 @@ owns the three rules that decide it:
 |---|---|---|
 | Subscription within its period | Yes | Obvious. |
 | Subscription cancelled, period not over | **Yes**, to the end date | They paid for the period. Ending it early is theft with extra steps. |
-| Billing retry / grace period | **Yes** | Apple is still trying to collect. Locking a player out mid-campaign over a card decline turns a recoverable payment into a one-star review. |
+| Billing grace period (verified by Apple) | **Yes**, to the grace deadline | Apple is still trying to collect. Locking a player out mid-campaign over a card decline turns a recoverable payment into a one-star review. |
+| Billing retry after grace (or with no grace configured) | No | Settings and Restore say Apple couldn't renew and point to Manage subscription; it is not reported as "ended". |
+| Renewing subscription expired, renewal not yet visible (offline) | **Yes**, up to 3 days past the verified expiry | Only for a plan Apple's status last verified as renewing, and only while nothing read says it lapsed (`ProEntitlement.assumingRenewal`). Covers a renewal date passed on a plane. |
 | Subscription expired | No | |
 | Lifetime | Yes, permanently | Never expires, outranks a stale subscription. |
 
@@ -211,15 +213,18 @@ What closes it here, with the test that holds each one:
 |---|---|---|
 | Subscription title | Plan card | — |
 | Length of the period | `renewalDescription` on every card | — |
-| Price, and price per unit | Plan card, `AEType.metric` | `theCallToActionAlwaysNamesAPrice` |
-| Billed amount at least as prominent as the intro | Commitment line directly above the button, body size | `theCommitmentLineAlwaysNamesTheBilledAmount` |
+| Price, and price per unit | Plan card, `AEType.metric` | `billingPeriodsAreNamedWhole` |
+| Billed amount at least as prominent as the intro | The button itself ("$0.99 first week, then $8.99/week"), and the commitment line directly above it | `theCallToActionAlwaysNamesTheBilledAmount`, `theCommitmentLineAlwaysNamesTheBilledAmount` |
 | Renewal terms, cancellation window, where to manage | `subscriptionTerms` | `subscriptionTermsCarryEveryRequiredClause` |
+| Unused free trial is forfeited (only when a free trial is offered) | `subscriptionTerms(introductory:)` | `freeTrialTermsAddTheForfeitureClause` |
 | Functional Terms of Use link | Paywall footer **and** Settings | — |
 | Functional Privacy Policy link | Paywall footer **and** Settings | — |
 | Restore Purchases | Paywall footer **and** Settings | — |
 
-The call to action names an amount in every state it can be in — never a bare
-"Continue". The refund and the rejection are the same defect.
+The call to action names the billed amount in every subscription state —
+never a bare "Continue", and never the introductory price alone ("Start for
+$0.99" was replaced in December 2026). With an offer, both amounts sit in the
+button at the same weight. The refund and the rejection are the same defect.
 
 ### 5.2 The 3.1.2 "ongoing value" risk, stated plainly
 
@@ -285,11 +290,17 @@ A gate is never answered with silence. A locked control that does nothing
 when tapped is the defect this codebase has three bug numbers for (BUG-029,
 BUG-030, BUG-032).
 
-**A Pro player is never shown a paywall.** Not throttled — never.
+**A Pro player is never shown a paywall.** Not throttled — never. The app's
+own offers also wait while an entitlement read is in flight
+(`Entitlements.isRefreshing`): a subscriber returning to the game at renewal
+time must not be judged on the period that just ended.
 
 ## 7. The StoreKit layer
 
-`Entitlements` is the only file in the project that imports StoreKit. Core
+`Entitlements` owns every StoreKit purchase decision. `ProLock.swift` and
+`PurchaseFeedback.swift` import StoreKit only to present Apple's Manage
+subscription sheet, and `RevenueCatReporting.swift` only to hand verified
+transactions to RevenueCat, which observes and never grants access. Core
 builds and tests on Linux, and the rules about what a purchase is worth
 already live there.
 
@@ -304,19 +315,31 @@ already live there.
   excludes expired, refunded and revoked purchases.
 - A failed product load is a normal state for a game that advertises itself
   as fully offline. The paywall says "prices unavailable" and offers Retry —
-  it never renders a guessed price.
+  it never renders a guessed price. A partial load says "some plans are
+  unavailable", offers Retry, and moves the selection to a plan that loaded.
+- Entitlement refreshes are coalesced: every caller waits for the newest
+  read, so none acts on a superseded one. A purchase's success is decided
+  from the verified transaction it returned, not from a later `isPro` read.
+- An Ask to Buy approval turns "awaiting approval" into the purchase in the
+  same step that unlocks the game; closing the sheet while waiting is not a
+  refusal.
+- `activeSubscription` keeps the player's own renewing plan visible under
+  Lifetime, so Settings says it still renews and offers Manage subscription.
+  A subscriber can also buy Lifetime from Settings ("Switch to Lifetime").
 
 ### 7.1 Testing
 
 - `AirlineEmpireApp/Resources/AirlineEmpire.storekit` serves the three
   products locally. Wired into the Debug **run** action only
   (`project.yml`), so the release archive talks to the real App Store.
-- A UI-test process is **Pro by default**. Every journey in `UITests/` founds
-  an airline and then drives the game; the first-run paywall would open a
-  sheet over the first tap of all of them. `-AEUITestFree` opts into the free
-  tier for journeys that are about the gates.
-- The free tier is therefore only exercised by tests that ask for it. That
-  gap is recorded in `APPLE_VALIDATION.md` rather than papered over.
+- A UI-test process uses the real free/StoreKit path by default.
+  `-AEUITestPro` pins a Pro entitlement for gameplay journeys that need the
+  whole world; `-AEUITestFree` pins the free tier while still talking to the
+  scheme's StoreKit configuration.
+- `AirlineEmpireApp/Tests/StoreKitPurchaseTests.swift` drives real StoreKit
+  test sessions: purchase, restore, failure, Ask to Buy approval, expiry,
+  billing retry, Lifetime beside a renewing plan, and refreshes overlapping
+  a purchase. Each test owner gets its own `UserDefaults` suite.
 
 ## 8. App Store Connect setup
 
@@ -344,15 +367,21 @@ orphaning every existing purchase.
 ## 9. What is proven, and what is not
 
 Proven on Linux, in CI, on every push: the entitlement clock, all four gates,
-the airport radius for all 94 homes, the presentation policy, and the
-paywall's required clauses — 30 tests.
+the airport radius for all 94 homes, the presentation policy, the offline
+renewal tolerance, and the paywall's required clauses (the `Monetization`
+suite).
 
-Not proven anywhere yet, and needing a device or a simulator:
+Proven on the macOS CI simulator against a local StoreKit session
+(`StoreKitPurchaseTests`): purchase, restore, failed purchase, Ask to Buy,
+expiry, billing retry and the renewal state read without loaded products.
+
+Not proven anywhere yet, and needing a device:
 
 - That the paywall renders as designed at every Dynamic Type size.
-- That a purchase completes, and that the era bar lifts mid-campaign when it
-  does.
+- That the era bar lifts mid-campaign when a purchase completes.
 - That restore works against a real Apple Account.
+- That StoreKit's on-device subscription status behaves offline as the
+  renewal tolerance assumes (test in airplane mode across a renewal).
 - That the introductory offer displays as Pay As You Go on a real product.
 - That App Review accepts §5.2.
 

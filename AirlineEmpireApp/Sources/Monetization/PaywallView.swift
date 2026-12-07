@@ -29,7 +29,9 @@ struct PaywallView: View {
     /// scenario and save-slot gates. Reading it from the controller alone
     /// meant the paywall lost its strongest element (94 airports, 14
     /// aircraft) on exactly the two entries where the player has not seen the
-    /// game yet. Loaded the same way `NewGameView` loads it, once, on appear.
+    /// game yet. Without a game it is `ContentCatalog.shipped`, the process's
+    /// one bundled copy, first read off the main actor: decoding five JSON
+    /// files in `onAppear` ran during the sheet's presentation animation.
     @State private var catalog: ContentCatalog?
 
     var body: some View {
@@ -41,8 +43,19 @@ struct PaywallView: View {
                 }
         }
         .aeSheetFeedback()
-        .onAppear {
-            catalog = controller.catalog ?? (try? ContentCatalog.loadBundled())
+        .task {
+            if let open = controller.catalog {
+                catalog = open
+            } else {
+                catalog = await Task.detached(priority: .userInitiated) {
+                    ContentCatalog.shipped
+                }.value
+            }
+        }
+        // A plan that did not load cannot be bought; keep the selection on
+        // one that can, so the button is never dead behind a skeleton.
+        .onChange(of: Set(entitlements.products.keys), initial: true) {
+            selection = entitlements.buyableSelection(selection)
         }
         .task {
             // Opening the store must not depend on the launch-time ownership
@@ -91,7 +104,7 @@ struct PaywallView: View {
 
                 PaywallBenefits(gate: gate)
                 assurances
-                Text(PaywallContent.subscriptionTerms)
+                Text(entitlements.subscriptionTerms)
                     .font(AEType.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -319,12 +332,10 @@ private struct PaywallPresentation: ViewModifier {
                 break
             }
         }
-        // An Ask to Buy approval arrives later, on the transaction listener.
-        .onChange(of: entitlements.isPro) { wasPro, isPro in
-            guard !wasPro, isPro, entitlements.lastOutcome == .pending else { return }
-            controller.celebrate(title: "Pro approved",
-                                 detail: "The purchase went through. The whole world is open.",
-                                 icon: "crown.fill")
-        }
+        // An Ask to Buy approval arrives later, on the transaction listener,
+        // as `.purchased` set in the same step that unlocks the game — so it
+        // is celebrated above, once. It used to be read here off `isPro`
+        // with `.pending` left standing, which kept "awaiting approval" on
+        // screen beside an active Pro status.
     }
 }

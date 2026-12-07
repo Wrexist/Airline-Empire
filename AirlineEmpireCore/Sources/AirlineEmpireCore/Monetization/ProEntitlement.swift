@@ -36,14 +36,22 @@ public struct ProEntitlement: Equatable, Sendable, Codable {
     /// player discover it when the game re-locks.
     public let willRenew: Bool
 
+    /// Set only on a subscription that was renewing when last verified, whose
+    /// period has ended without the device being able to see the renewal yet
+    /// (`assumingRenewal(of:asOf:)`). Access continues to this date, never
+    /// further; `expiresAt` keeps the last verified expiry.
+    public let unconfirmedRenewalUntil: Date?
+
     public init(grantedBy: ProProduct?, expiresAt: Date? = nil,
                 isInBillingRetry: Bool = false, willRenew: Bool = true,
-                gracePeriodExpiresAt: Date? = nil) {
+                gracePeriodExpiresAt: Date? = nil,
+                unconfirmedRenewalUntil: Date? = nil) {
         self.grantedBy = grantedBy
         self.expiresAt = expiresAt
         self.isInBillingRetry = isInBillingRetry
         self.willRenew = willRenew
         self.gracePeriodExpiresAt = gracePeriodExpiresAt
+        self.unconfirmedRenewalUntil = unconfirmedRenewalUntil
     }
 
     /// No purchase. The starting state, and the state a save is played in
@@ -64,6 +72,41 @@ public struct ProEntitlement: Equatable, Sendable, Codable {
         if grantedBy == .lifetime { return true }
         return expiresAt.map { now < $0 } == true
             || gracePeriodExpiresAt.map { now < $0 } == true
+            || unconfirmedRenewalUntil.map { now < $0 } == true
+    }
+
+    /// How long a renewing subscription is trusted past its verified expiry
+    /// when the renewal cannot be seen. Three days covers a long-haul trip in
+    /// airplane mode; it is not a free week for anyone who simply stays
+    /// offline.
+    public static let unconfirmedRenewalTolerance: TimeInterval = 3 * 86_400
+
+    /// The last verified subscription, carried past its expiry while its
+    /// renewal cannot be confirmed — or `nil` if it must not be.
+    ///
+    /// The game advertises full offline play. A weekly subscriber whose
+    /// renewal date passes on a plane has, on the device, only the expired
+    /// transaction: Apple renewed them, but nothing local can say so until
+    /// the device is back online, and the era ceiling used to drop back to
+    /// Regional mid-campaign. The app calls this only when nothing it read
+    /// says the subscription actually lapsed (`.expired`, `.revoked`, billing
+    /// retry), and only with an entitlement Apple's status verified.
+    ///
+    /// Only a subscription that was set to renew, was not already in billing
+    /// trouble, and has *already* expired qualifies: a cached plan that is
+    /// still in date while `currentEntitlements` holds nothing was removed
+    /// (refund, revoked family sharing) and must not be resurrected. The
+    /// bound runs from the verified expiry, so re-applying this to its own
+    /// result can never extend it.
+    public static func assumingRenewal(of cached: ProEntitlement?,
+                                       asOf now: Date = Date()) -> ProEntitlement? {
+        guard let cached, let tier = cached.grantedBy, tier.isSubscription,
+              cached.willRenew, !cached.isInBillingRetry,
+              let expiry = cached.expiresAt, expiry <= now else { return nil }
+        let until = expiry.addingTimeInterval(unconfirmedRenewalTolerance)
+        guard now < until else { return nil }
+        return ProEntitlement(grantedBy: tier, expiresAt: expiry, willRenew: true,
+                              unconfirmedRenewalUntil: until)
     }
 
     /// The access rules this entitlement resolves to.

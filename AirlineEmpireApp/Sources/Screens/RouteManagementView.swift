@@ -50,6 +50,9 @@ struct RouteManagementTabs: View {
             }.buttonStyle(.plain)
                 .foregroundStyle(selection == item ? .primary : AETheme.mutedText)
                 .accessibilityLabel(item.rawValue)
+                // Voice Control matches what is on screen: "Tap Plan" found
+                // nothing while the label said "Pricing & Schedule".
+                .accessibilityInputLabels([item.shortTitle, item.rawValue])
                 .accessibilityAddTraits(selection == item ? .isSelected : [])
                 .accessibilityIdentifier("ae-route-tab-\(item.rawValue)")
         }
@@ -264,6 +267,13 @@ struct RoutePlanEditor: View {
     @State private var pending: RoutePlan?
     @State private var confirming = false
     @State private var saved = false
+    /// Whether the forecast is being worked out. Nil `quote` alone could not
+    /// tell "still calculating" from "no forecast possible", so every plan
+    /// change flashed "A forecast requires…" for 180 ms (APP-OPS-18).
+    @State private var calculating = true
+    /// A confirmed plan that neither took effect nor was refused within the
+    /// timeout (see `Rejections.notConfirmed`).
+    @State private var unconfirmed = false
     private var original: RoutePlan { RoutePlan(route: route) }
     private var current: RoutePlan { draft ?? original }
     private var command: ApplyRoutePlanCommand { .init(airline: route.airline, route: route.id, plan: current) }
@@ -285,43 +295,72 @@ struct RoutePlanEditor: View {
                     Text("Premium cabin yields are applied on top of this base fare.").font(.caption).foregroundStyle(AETheme.mutedText)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 65))]) {
                         ForEach([-10, -5, 5, 10], id: \.self) { percent in
-                            Button("\(percent > 0 ? "+" : "")\(percent)%") {
+                            // Frame inside the label: outside it grew the
+                            // layout box, not the bordered button's hit area
+                            // (APP-OPS-02).
+                            Button {
                                 var plan = current
                                 plan.fare = Money(rounding: min(1_000_000, max(1, plan.fare.asDouble * (1 + Double(percent) / 100))))
-                                draft = plan; saved = false
-                            }.frame(minHeight: 44).buttonStyle(.bordered)
+                                draft = plan; saved = false; unconfirmed = false
+                            } label: {
+                                Text("\(percent > 0 ? "+" : "")\(percent)%")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.bordered)
                                 .accessibilityIdentifier("ae-route-fare-\(percent)")
                         }
                     }
                     Stepper(roundTripsLabel(current.frequency), value: Binding(get: { current.frequency }, set: {
-                        var plan = current; plan.frequency = $0; draft = plan; saved = false
+                        var plan = current; plan.frequency = $0; draft = plan; saved = false; unconfirmed = false
                     }), in: 1...20).frame(minHeight: 44)
                         .accessibilityIdentifier("ae-route-frequency")
                     Text("Frequency is a target across the assigned fleet. Aircraft range, flight time and availability limit what can fly.")
                         .font(.caption).foregroundStyle(AETheme.mutedText)
                 }.disabled(pending != nil)
             }
-            RouteForecastCard(quote: quote, baseline: baseline, target: current.frequency)
+            RouteForecastCard(quote: quote, baseline: baseline, target: current.frequency,
+                              isCalculating: calculating)
             if current != original {
+                // Asked once per pass; the button and the note below each
+                // ran Core's validator for the same answer (APP-OPS-29).
+                let blocked = controller.precheck(command)
                 AircraftPanel {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Review changes").font(.headline)
                         Text("Fare: \(Format.money(original.fare)) to \(Format.money(current.fare))")
                             .font(.subheadline)
+                        if current.fare != original.fare, route.fareToday != nil {
+                            // Core fixes each day's fare when that day's
+                            // passengers book (`Route.fareToday`), so today's
+                            // flights still sell at the old one. A route not
+                            // yet through its first booking day has no
+                            // locked fare, and the change applies at once.
+                            Text("The new fare applies from tomorrow's bookings.")
+                                .font(.caption).foregroundStyle(AETheme.mutedText)
+                                .accessibilityIdentifier("ae-route-fare-from-tomorrow")
+                        }
                         Text("Frequency: \(original.frequency) to \(roundTripsLabel(current.frequency))")
                             .font(.subheadline)
                         Button { confirming = true } label: {
                             Text("Apply Route Plan").frame(maxWidth: .infinity, minHeight: 44)
-                        }.buttonStyle(.aePrimary).disabled(pending != nil || controller.precheck(command) != nil)
+                        }.buttonStyle(.aePrimary).disabled(pending != nil || blocked != nil)
                             .accessibilityIdentifier("ae-route-plan-apply")
-                        if let rejection = controller.precheck(command) {
+                        if let rejection = blocked {
                             // The player-facing refusal, as every other screen shows
                             // it. Core's message is written for the simulation's
                             // reader ("No such route", an inequality of slots) and
                             // was printed here verbatim.
                             RefusalNote(rejection: rejection, detail: .reason)
+                        } else if unconfirmed {
+                            RefusalNote(rejection: Rejections.notConfirmed, detail: .full)
                         }
-                        Button("Discard Changes") { draft = nil; saved = false }.frame(minHeight: 44).disabled(pending != nil)
+                        Button { draft = nil; saved = false; unconfirmed = false } label: {
+                            Text("Discard Changes")
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .disabled(pending != nil)
+                        .accessibilityIdentifier("ae-route-plan-discard")
                     }
                 }
             }
@@ -335,6 +374,7 @@ struct RoutePlanEditor: View {
             // every re-quote. A different plan clears them — they describe a
             // choice the player has moved away from.
             if !request.asks(sameAs: quoted) { quote = nil }
+            calculating = true
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
             let results = await Task.detached(priority: .userInitiated) {
                 (RoutePlanPreview.make(routeID: id, plan: plan, state: state, catalog: content),
@@ -342,13 +382,30 @@ struct RoutePlanEditor: View {
             }.value
             guard !Task.isCancelled else { return }
             quote = results.0; baseline = results.1; quoted = request
+            calculating = false
+        }
+        // A confirmed plan that neither lands nor is refused — the session
+        // went away, or the refusal equalled one never cleared — used to
+        // leave the editor disabled for good (APP-OPS-06).
+        .task(id: pending) {
+            guard pending != nil else { return }
+            do { try await Task.sleep(for: Rejections.confirmationTimeout) } catch { return }
+            guard pending != nil else { return }
+            pending = nil
+            unconfirmed = true
         }
         .onChange(of: original) { _, value in
             if pending == value { draft = nil; pending = nil; saved = true }
         }
         .onChange(of: controller.lastRejection) { _, value in if value != nil { pending = nil } }
         .confirmationDialog("Apply this route plan?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Confirm Route Plan") { if controller.submit(command) == nil { pending = current } }
+            Button("Confirm Route Plan") {
+                // Cleared first, so this tap's refusal always reads as a
+                // change in `lastRejection` (APP-OPS-06).
+                controller.clearRejection()
+                unconfirmed = false
+                if controller.submit(command) == nil { pending = current }
+            }
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("Base fare \(Format.money(current.fare)), \(roundTripsLabel(current.frequency)). Slots update together with the plan. Demand and scheduling respond at their next simulation update; existing flights are retained.")
@@ -361,6 +418,9 @@ struct RouteForecastCard: View {
     let quote: RoutePlanPreview?
     let baseline: RoutePlanPreview?
     let target: Int
+    /// True while the figures are being worked out; the "requires" copy is
+    /// only true once the calculation has come back empty.
+    var isCalculating = false
     var body: some View {
         AircraftPanel {
             VStack(alignment: .leading, spacing: 14) {
@@ -390,8 +450,12 @@ struct RouteForecastCard: View {
                     if quote.profit < .zero {
                         Label("This plan is forecast to lose money.", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(AETheme.caution)
                     }
+                } else if isCalculating {
+                    ProgressView("Calculating forecast…")
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    Text("A forecast requires a valid plan and an operational assigned aircraft. It appears after calculation completes.")
+                    Text("A forecast requires a valid plan and an operational assigned aircraft.")
                         .font(.subheadline).foregroundStyle(AETheme.mutedText)
                 }
                 DisclosureGroup("What the estimate includes") {
@@ -421,9 +485,22 @@ struct RouteAircraftComparison: View {
     @State private var baseline: RoutePlanPreview?
     /// The request `quote` answers (see `RouteQuoteRequest.asks(sameAs:)`).
     @State private var quoted: RouteQuoteRequest?
+    @State private var calculating = true
+    /// The route's own airline's fleet, not every aircraft in the world
+    /// sorted on every pass (APP-OPS-29).
     private func comparisonAircraft() -> [Aircraft] {
         let eligible = Set(eligibility.filter(\.isEligible).map(\.aircraftID))
-        return snapshot.aircraft.values.filter { $0.owner == route.airline && $0.isOperational && (route.assignedAircraft.contains($0.id) || eligible.contains($0.id)) }.sorted { $0.id < $1.id }
+        return snapshot.fleet(of: route.airline).filter { $0.isOperational && (route.assignedAircraft.contains($0.id) || eligible.contains($0.id)) }.sorted { $0.id < $1.id }
+    }
+
+    /// What tells two of the same type apart, in the player's terms: where
+    /// it flies or where it waits — not the internal ID the picker showed.
+    private func whereabouts(_ aircraft: Aircraft) -> String {
+        if route.assignedAircraft.contains(aircraft.id) { return "on this route" }
+        if let other = aircraft.assignedRoute.flatMap({ snapshot.routes[$0] }) {
+            return "on \(other.origin.raw) – \(other.destination.raw)"
+        }
+        return "idle at \(aircraft.location.raw)"
     }
     var body: some View {
         // Once per pass: the picker and the task key each rebuilt this list.
@@ -441,7 +518,7 @@ struct RouteAircraftComparison: View {
                         Text("Current assigned fleet").tag(nil as AircraftID?)
                         ForEach(candidates, id: \.id) { aircraft in
                             if let spec = catalog.aircraftType(aircraft.typeCode) {
-                                Text("\(spec.model) · \(aircraft.cabin(for: spec).totalSeats) seats · #\(aircraft.id.raw)").tag(Optional(aircraft.id))
+                                Text("\(spec.model) · \(aircraft.cabin(for: spec).totalSeats) seats · \(whereabouts(aircraft))").tag(Optional(aircraft.id))
                             }
                         }
                     }.pickerStyle(.menu).frame(minHeight: 44).accessibilityIdentifier("ae-route-aircraft-comparison")
@@ -451,7 +528,14 @@ struct RouteAircraftComparison: View {
                     }
                 }
             }
-            RouteForecastCard(quote: quote, baseline: selected == nil ? nil : baseline, target: route.dailyRoundTrips)
+            RouteForecastCard(quote: quote, baseline: selected == nil ? nil : baseline, target: route.dailyRoundTrips,
+                              isCalculating: calculating)
+        }
+        // An aircraft sold, sent elsewhere or grounded leaves the list; a
+        // selection kept past that matched no picker row and went on showing
+        // — and forecasting — the old aircraft (APP-OPS-17).
+        .onChange(of: candidates.map(\.id)) { _, ids in
+            if let selected, !ids.contains(selected) { self.selected = nil }
         }
         .task(id: request) {
             let state = snapshot, content = catalog, id = route.id, comparison = request.comparison, plan = request.plan
@@ -459,6 +543,7 @@ struct RouteAircraftComparison: View {
             // last figures up while they are re-quoted; another aircraft
             // clears them.
             if !request.asks(sameAs: quoted) { quote = nil }
+            calculating = true
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
             let result = await Task.detached(priority: .userInitiated) {
                 (RoutePlanPreview.make(routeID: id, plan: plan, comparisonAircraft: comparison, state: state, catalog: content),
@@ -466,6 +551,7 @@ struct RouteAircraftComparison: View {
             }.value
             guard !Task.isCancelled else { return }
             quote = result.0; baseline = result.1; quoted = request
+            calculating = false
         }
     }
 }

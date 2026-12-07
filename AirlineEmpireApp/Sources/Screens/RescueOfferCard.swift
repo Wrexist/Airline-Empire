@@ -39,9 +39,11 @@ struct RescueOfferCard: View {
     // actually written with. They were typed here by hand — "15%", "24
     // months" — so a retuned offer would have kept promising the old one.
 
-    /// "15%", from the offer's annual rate in basis points.
+    /// "15.0%", from the offer's annual rate in basis points — the same
+    /// rendering the loan list and the Borrow quote use (MGMT-16), so the
+    /// rescue loan reads identically once it appears in Finance.
     static var rate: String {
-        Format.percent(Double(RescueOffer.annualRateBasisPoints) / 10_000)
+        Format.rate(basisPoints: RescueOffer.annualRateBasisPoints)
     }
 
     /// "24 months".
@@ -49,6 +51,6 @@ struct RescueOfferCard: View {
         RescueOffer.termMonths == 1 ? "1 month" : "\(RescueOffer.termMonths) months"
     }
 
-    /// "15% annual interest for 24 months".
+    /// "15.0% annual interest for 24 months".
     static var terms: String { "\(rate) annual interest for \(term)" }
 }

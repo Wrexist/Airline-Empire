@@ -40,7 +40,7 @@ struct AirportDetailView: View {
                                     .buttonStyle(.bordered).frame(minHeight: 44)
                             }
                         }
-                    case .network: network(spec, routes: routes, player: player, catalog: catalog)
+                    case .network: network(spec, routes: routes, player: player, state: state, catalog: catalog)
                     case .facilities:
                         AirportFacilityEditor(airport: code, player: player, snapshot: state, catalog: catalog, draft: $draft)
                     case .competition: competition(state: state, player: player)
@@ -119,7 +119,7 @@ struct AirportDetailView: View {
         AircraftPanel {
             VStack(alignment: .leading, spacing: 14) {
                 AirportHeading(title: "Local demand", icon: "person.3.fill")
-                Text("\(Format.count(Int64(spec.demographics.populationThousands))) thousand people in the catchment")
+                Text("\(Format.population(thousands: spec.demographics.populationThousands)) people in the catchment")
                     .font(.subheadline).foregroundStyle(AETheme.mutedText)
                 demandBar("Business", value: spec.demographics.businessIndex, color: AETheme.accent)
                 demandBar("Leisure", value: spec.demographics.leisureIndex, color: AETheme.positive)
@@ -155,7 +155,8 @@ struct AirportDetailView: View {
             }
         }
     }
-    private func network(_ spec: AirportSpec, routes: [Route], player: Airline, catalog: ContentCatalog) -> some View {
+    private func network(_ spec: AirportSpec, routes: [Route], player: Airline, state: GameState,
+                         catalog: ContentCatalog) -> some View {
         AircraftPanel {
             VStack(alignment: .leading, spacing: 14) {
                 AirportHeading(title: "Your network at \(code.raw)", icon: "point.3.connected.trianglepath.dotted")
@@ -174,11 +175,12 @@ struct AirportDetailView: View {
                 // outcome was "You already serve this city pair".
                 if code != player.homeAirport,
                    !routes.contains(where: { $0.sameMarket(origin: player.homeAirport, destination: code) }),
-                   let distance = catalog.distanceKm(player.homeAirport, code) {
+                   // Core fills the demand hint and the fare; the view used to
+                   // price the pair itself and pass a fake zero (MGMT-22).
+                   let suggestion = state.routeSuggestion(from: player.homeAirport, to: code,
+                                                          catalog: catalog) {
                     Button {
-                        routeSheet = RouteDraft(suggestion: FirstRouteSuggestion(origin: player.homeAirport, destination: code,
-                            destinationCity: spec.city, distanceKm: distance, expectedDailyPassengers: 0,
-                            referenceFare: Money(rounding: DemandSystem.referenceFare(distanceKm: distance, tuning: catalog.tuning.demand))))
+                        routeSheet = RouteDraft(suggestion: suggestion)
                     } label: { Label("Open a route from \(player.homeAirport.raw)", systemImage: "plus.circle").frame(minHeight: 44) }
                         .buttonStyle(.bordered)
                 }
@@ -224,9 +226,12 @@ struct AirportDetailView: View {
                         // the player never sees anywhere else.
                         AirportFact(title: Format.longDate(GameCalendar.date(at: item.at, startYear: startYear)),
                                     value: Format.money(item.cost))
+                        // Only what changed, by name, as the editor says it —
+                        // Lounge and Ground were always listed, even as
+                        // "Lounge: 1 → 1" (MGMT-20).
                         Text(AirportService.allCases
-                            .filter { $0.level(in: item.previous) != $0.level(in: item.updated) || $0 == .lounge || $0 == .ground }
-                            .map { "\($0.title): \($0.level(in: item.previous)) → \($0.level(in: item.updated))" }
+                            .filter { $0.level(in: item.previous) != $0.level(in: item.updated) }
+                            .map { "\($0.title): \($0.levelName($0.level(in: item.previous))) → \($0.levelName($0.level(in: item.updated)))" }
                             .joined(separator: " · "))
                             .font(.caption).foregroundStyle(AETheme.mutedText)
                     }

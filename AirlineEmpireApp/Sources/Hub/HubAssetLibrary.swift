@@ -32,6 +32,19 @@ final class HubModelCache {
     /// Procedural geometry and meshes (`HubModels`), by shape.
     var proceduralRaw: [String: [(HubMaterialKey, HubMeshBatch)]] = [:]
     var parts: [String: [HubPart]] = [:]
+    /// Text meshes (gate numbers, signs, the city name), by string and
+    /// style: `generateText` lays out glyphs on the main thread, and every
+    /// visit asks for the same dozens of them.
+    private var texts: [String: MeshResource] = [:]
+
+    func text(_ string: String, extrusionDepth: Float, size: CGFloat, weight: UIFont.Weight) -> MeshResource {
+        let key = "\(string)|\(extrusionDepth)|\(size)|\(weight.rawValue)"
+        if let hit = texts[key] { return hit }
+        let mesh = MeshResource.generateText(string, extrusionDepth: extrusionDepth,
+                                             font: .systemFont(ofSize: size, weight: weight))
+        texts[key] = mesh
+        return mesh
+    }
 
     private init() {
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -80,7 +93,18 @@ final class HubModelCache {
         return entity
     }
 
-    private func empty() {
+    /// After a visit: drops the CPU copies of the geometry (the vertex
+    /// arrays batches are merged from), which only a build reads, and keeps
+    /// the prototypes and shared meshes a second visit needs to open fast.
+    /// The arrays are rebuilt from the prototypes on the next build.
+    func trim() {
+        authoredRaw.removeAll()
+        authoredRawFallback.removeAll()
+        proceduralRaw.removeAll()
+    }
+
+    /// Drops everything: a memory warning, or a small device leaving the hub.
+    func empty() {
         generation += 1
         loaded = false
         prototypes.removeAll()
@@ -90,6 +114,7 @@ final class HubModelCache {
         authoredRawFallback.removeAll()
         proceduralRaw.removeAll()
         parts.removeAll()
+        texts.removeAll()
     }
 
     /// `Hub_<slot>.usdz` in `HubModels/` (a folder reference), or loose in

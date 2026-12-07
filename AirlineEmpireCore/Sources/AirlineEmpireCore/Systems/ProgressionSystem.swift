@@ -78,7 +78,9 @@ public struct ProgressionSystem: SimulationSystem {
         // As for the era gates: destinations and an intercontinental route
         // are milestones of the network that flies, not of the routes opened.
         let routes = state.operatingRoutes(of: player.id)
-        let fleet = state.fleet(of: player.id)
+        // Delivered aircraft only, as for the era gates: an order is not yet
+        // an aircraft owned, nor one of ten.
+        let fleet = state.fleet(of: player.id).filter { !$0.status.isOnOrder }
         let counters = state.progression.counters
 
         reach("firstFlight", when: counters.flightsCompleted >= 1,
@@ -133,7 +135,7 @@ public struct ProgressionSystem: SimulationSystem {
                state: &state, context: context)
 
         // Purist: reach international with a single manufacturer fleet.
-        let fleet = state.fleet(of: player.id)
+        let fleet = state.fleet(of: player.id).filter { !$0.status.isOnOrder }
         if state.progression.era >= .international, fleet.count >= 5 {
             let manufacturers = Set(fleet.compactMap {
                 context.catalog.aircraftType($0.typeCode)?.manufacturer
@@ -222,8 +224,12 @@ public struct ProgressionSystem: SimulationSystem {
             let target = max(500, Int64(Double(dailySeats) * Double(days)
                 * tuning.boomRushTargetFactor))
             let scaled = tuning.boomRushRewardPerPax * target
-            let reward = scaled > tuning.boomRushRewardFloor
-                ? scaled : tuning.boomRushRewardFloor
+            // Between the floor and the cap: the per-pax figure grows with
+            // the network, and unchecked a large one was paid most of a
+            // month's revenue for flying as it already did.
+            let reward = min(tuning.boomRushRewardCap,
+                             scaled > tuning.boomRushRewardFloor
+                                 ? scaled : tuning.boomRushRewardFloor)
             let mission = Mission(id: state.progression.nextMissionID,
                                   sourceEventID: event.id,
                                   kind: .boomRush(region: region,

@@ -87,10 +87,13 @@ public enum CreditMath {
         airline.loans.reduce(.zero) { $0 + $1.principalRemaining }
     }
 
-    /// Debt ratio after adding `additional` debt; 1.0 when assets are zero.
+    /// Debt ratio after adding `additional` debt: 0 with no debt at all,
+    /// 1.0 when there is debt and no assets. An all-leased airline that is
+    /// overdrawn has no assets, and read "Leverage 100%" beside "Debt $0".
     public static func debtRatio(of airline: Airline, state: GameState,
                                  additional: Money = .zero) -> Double {
         let debt = (totalDebt(of: airline) + additional).asDouble
+        guard debt > 0 else { return 0 }
         let assetBase = assets(of: airline.id, state: state).asDouble + additional.asDouble
         guard assetBase > 0 else { return 1.0 }
         return min(1.0, debt / assetBase)

@@ -72,6 +72,15 @@ class AEUITestCase: XCTestCase {
                 print("AX hierarchy after failure in \(name):\n\(app.debugDescription)")
             }
         }
+        // Orientation is the simulator's, not the app's, so it outlives the
+        // test. HubViewUITests and MapCameraUITests turn the device on its
+        // side and restored portrait only on their success path; with
+        // `continueAfterFailure = false` one failure left every later class
+        // in the same xcodebuild run in landscape (audit CI-07). After the
+        // failure capture above, so that frame shows what the test saw.
+        if XCUIDevice.shared.orientation != .portrait {
+            XCUIDevice.shared.orientation = .portrait
+        }
         app = nil
         super.tearDown()
     }
@@ -886,18 +895,56 @@ class AEUITestCase: XCTestCase {
     /// good frame, moments after the market sheet closed over it. Waiting
     /// for hittability is the honest fix; the coordinate tap is the same
     /// last resort the lease helper uses.
+    ///
+    /// **Giving up is a failure, recorded here** (audit CI-02), with a
+    /// screenshot, the way `require` does it. Callers write
+    /// `guard tapWhenReady(x) else { return }`, and a bare `false` ended
+    /// those tests green with the rest of their assertions unrun — a Pro row
+    /// left under a sheet passed the paywall test on its storefront checks
+    /// alone. Pass `required: false` only where the element may legitimately
+    /// be absent and the caller carries on without it.
     @discardableResult
-    func tapWhenReady(_ element: XCUIElement, timeout: TimeInterval = 10) -> Bool {
-        guard element.waitForExistence(timeout: timeout) else { return false }
+    func tapWhenReady(_ element: XCUIElement, timeout: TimeInterval = 10,
+                      required: Bool = true,
+                      file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        guard element.waitForExistence(timeout: timeout) else {
+            if required {
+                gaveUpTapping("NOT-FOUND", "never appeared within \(Int(timeout)) s",
+                              file: file, line: line)
+            }
+            return false
+        }
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline, !element.isHittable {
             Thread.sleep(forTimeInterval: 0.5)
         }
         // An element can exist underneath a sheet. Never send a coordinate
         // tap through it: that can activate an unrelated foreground action.
-        guard element.isHittable else { return false }
+        guard element.isHittable else {
+            if required {
+                gaveUpTapping("NOT-HITTABLE",
+                              "exists but never became hittable within \(Int(timeout)) s (covered by a sheet?)",
+                              file: file, line: line)
+            }
+            return false
+        }
         element.tap()
         return true
+    }
+
+    /// The failure half of `tapWhenReady`. The screenshot is named after the
+    /// call site rather than the element: reading an element's label after it
+    /// failed to resolve would itself raise.
+    private func gaveUpTapping(_ kind: String, _ reason: String,
+                               file: StaticString, line: UInt) {
+        let source = ((String(describing: file) as NSString).lastPathComponent as NSString)
+            .deletingPathExtension
+        let site = "\(source):\(line)"
+        // No colon in the attachment name: the CI exporters turn names into
+        // file names.
+        capture(Self.logPrefix + "\(kind)-\(source)-\(line)")
+        XCTFail("tapWhenReady at \(site): the element \(reason). Screenshot attached.",
+                file: file, line: line)
     }
 
     /// Reach the aircraft market from the Fleet section, whatever the fleet
@@ -921,7 +968,14 @@ class AEUITestCase: XCTestCase {
             XCTFail("Neither the empty state's \"Browse the market\" nor the toolbar's \"Acquire\" was available on the Fleet section.")
             return false
         }
-        return app.staticTexts["Aircraft market"].waitForExistence(timeout: 8)
+        // A missing market is a failure, not a quiet `false`: every caller
+        // writes `guard openAircraftMarket() else { return }` (audit CI-02).
+        guard app.staticTexts["Aircraft market"].waitForExistence(timeout: 8) else {
+            capture(Self.logPrefix + "MARKET-DID-NOT-OPEN")
+            XCTFail("The aircraft market did not open from the Fleet section. Screenshot attached.")
+            return false
+        }
+        return true
     }
 
     /// Open a section of the Airline tab (Routes or Fleet), popping whatever

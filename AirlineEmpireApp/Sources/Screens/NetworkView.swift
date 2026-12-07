@@ -13,6 +13,12 @@ struct NetworkView: View {
     @State private var section: Section = .routes
     @State private var showingOpenRoute = false
     @State private var showingShop = false
+    /// Each list's sort, search and filter, held here rather than in the
+    /// list: the switch below takes the other list off screen, and its own
+    /// state went with it — a fleet filtered to Idle came back unfiltered
+    /// from a look at Routes (APP-OPS-05).
+    @State private var routesState = RouteListState()
+    @State private var fleetState = FleetListState()
 
     enum Section: String, CaseIterable, Hashable {
         case routes, fleet
@@ -28,8 +34,12 @@ struct NetworkView: View {
         NavigationStack {
             Group {
                 switch section {
-                case .routes: RoutesList { showingOpenRoute = true }.transition(.opacity)
-                case .fleet: FleetList { showingShop = true }.transition(.opacity)
+                case .routes:
+                    RoutesList(state: $routesState) { showingOpenRoute = true }
+                        .transition(.opacity)
+                case .fleet:
+                    FleetList(state: $fleetState) { showingShop = true }
+                        .transition(.opacity)
                 }
             }
             .background(AEGameBackdrop())

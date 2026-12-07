@@ -15,7 +15,9 @@ import AirlineEmpireCore
 
 /// The app's one owner of purchases (docs/MONETIZATION.md §7).
 ///
-/// StoreKit lives here and nowhere else, for the reason every other Apple
+/// StoreKit's purchase logic lives here and nowhere else (the other files
+/// that import it only present Apple's sheets or report to RevenueCat), for
+/// the reason every other Apple
 /// framework in this project is fenced off the same way: Core has to build
 /// and test on Linux, and the *rules* about what a purchase is worth already
 /// live there (`ProEntitlement`, `ContentAccess`). This object's whole job is
@@ -63,7 +65,24 @@ final class Entitlements {
     var presentedGate: ProGate?
 
     /// The last purchase outcome worth telling the player about.
+    ///
+    /// Cleared whenever the paywall opens or closes. One value feeds both
+    /// Settings and the paywall's checkout area, so without that a "no
+    /// previous purchase" from a Settings restore turned up days later under
+    /// the buy button, pushing the plans off a small screen.
     var lastOutcome: Outcome?
+
+    /// The player's own renewing plan, even when Lifetime is what grants
+    /// Pro. `entitlement` collapses everything to one grant and Lifetime wins
+    /// it, so a Lifetime owner (bought on another device, or shared by Family
+    /// Sharing) whose weekly plan still renewed was told "Nothing renews" and
+    /// offered no way to cancel a charge that bought nothing.
+    private(set) var activeSubscription: ProEntitlement?
+
+    /// A subscription Apple is still trying to bill after any grace period
+    /// ended. Not Pro — access is lapsed — but not "ended" either: the fix
+    /// is a payment method, not a new subscription.
+    private(set) var billingIssue: ProProduct?
 
     /// The presentation history, persisted across launches.
     private(set) var paywallHistory: PaywallPolicy.History
@@ -82,6 +101,9 @@ final class Entitlements {
         /// subscription that expired, or a purchase Apple refunded or
         /// revoked. `on` is when access ended.
         case ended(ProProduct, on: Date, refunded: Bool)
+        /// Restore found a subscription in billing retry: Apple could not
+        /// take the renewal and is still trying.
+        case billingIssue(ProProduct)
         case pending
         case failed(String)
     }
@@ -92,6 +114,17 @@ final class Entitlements {
     private var updatesTask: Task<Void, Never>?
     private var expiryTask: Task<Void, Never>?
     private var refreshGeneration = 0
+
+    /// The newest entitlement read, while one is running. Every caller of
+    /// `refreshEntitlement()` waits for whatever is newest when it wakes, not
+    /// only for the read it started (MON-01).
+    private var refreshTask: Task<Void, Never>?
+
+    /// The tier of an Ask to Buy (or payment-needs-action) purchase that has
+    /// not been approved yet. Kept apart from `lastOutcome`, which the player
+    /// can dismiss and the paywall clears, because the approval arrives on
+    /// the transaction listener long after either may have happened.
+    private var awaitingApproval: ProProduct?
 
     /// Tests use the real free/StoreKit path unless they explicitly opt into
     /// `-AEUITestPro` for a gameplay fixture that needs the full world.
@@ -170,8 +203,17 @@ final class Entitlements {
                 if let tier = ProProduct(rawValue: product.id) { byTier[tier] = product }
             }
             products = byTier
-            loadFailure = byTier.isEmpty
-                ? "Prices are unavailable right now." : nil
+            // A partial load is a failure too. One product missing from a
+            // storefront (lifetime not cleared for sale, an App Store Connect
+            // state) left its card on "Loading price" for ever, and when it
+            // was the default plan the buy button stayed dead with no Retry.
+            if byTier.isEmpty {
+                loadFailure = "Prices are unavailable right now."
+            } else if byTier.count < ProProduct.allCases.count {
+                loadFailure = "Some plans are unavailable right now."
+            } else {
+                loadFailure = nil
+            }
             await refreshIntroEligibility()
             await refreshEntitlement()
         } catch {
@@ -203,6 +245,16 @@ final class Entitlements {
         isEligibleForIntroOffer = await subscription.isEligibleForIntroOffer
     }
 
+    /// `preferred` if it can be bought, otherwise the first plan that can,
+    /// in paywall order. Keeps the paywall's selection on a loaded product
+    /// so a missing one cannot leave the buy button dead.
+    func buyableSelection(_ preferred: ProProduct) -> ProProduct {
+        guard products[preferred] == nil else { return preferred }
+        return ProProduct.allCases
+            .sorted { $0.displayOrder < $1.displayOrder }
+            .first { products[$0] != nil } ?? preferred
+    }
+
     // MARK: - Buying
 
     func purchase(_ tier: ProProduct) async {
@@ -213,8 +265,18 @@ final class Entitlements {
         do {
             switch try await product.purchase() {
             case .success(let verification):
-                await apply(verification)
-                if isPro {
+                // Success is decided by the verified transaction this
+                // purchase returned, not by reading `isPro` afterwards. The
+                // read raced every other refresh — Apple's confirmation sheet
+                // alone makes the scene inactive and active again — and when
+                // one overtook it a buyer got no thanks, and the conversion
+                // went unrecorded, while the sheet closed under them. The
+                // refresh inside `apply` still runs (and is awaited to the
+                // newest read) so the game is unlocked by the time this
+                // returns.
+                let transaction = await apply(verification)
+                if let transaction, Self.grants(transaction, tier) {
+                    awaitingApproval = nil
                     lastOutcome = .purchased(tier)
                     recordPaywall(wasPurchase: true)
                     presentedGate = nil
@@ -224,6 +286,7 @@ final class Entitlements {
                 // transaction will arrive on `Transaction.updates` if and
                 // when it is approved, which is why the listener is not
                 // optional.
+                awaitingApproval = tier
                 lastOutcome = .pending
             case .userCancelled:
                 break
@@ -233,6 +296,16 @@ final class Entitlements {
         } catch {
             lastOutcome = .failed(error.localizedDescription)
         }
+    }
+
+    /// Whether a verified transaction is the live grant of `tier`: the
+    /// product asked for, not refunded, and — for a subscription — not
+    /// already past its period.
+    private static func grants(_ transaction: StoreKit.Transaction,
+                               _ tier: ProProduct) -> Bool {
+        guard transaction.productID == tier.rawValue,
+              transaction.revocationDate == nil else { return false }
+        return transaction.expirationDate.map { $0 > Date() } ?? true
     }
 
     /// Restores previous purchases.
@@ -282,6 +355,11 @@ final class Entitlements {
     /// a lost purchase and sends them hunting for a different account. The
     /// latest transaction per product is enough to say when access ended.
     private func endedPurchase() async -> Outcome? {
+        // A renewal Apple is still retrying has not ended, and "subscribe
+        // again" does not fix it: a second purchase in the same group goes
+        // nowhere useful. `restore()` has just refreshed, so the group's
+        // status read there is current.
+        if let billingIssue { return .billingIssue(billingIssue) }
         var latest: (tier: ProProduct, date: Date, refunded: Bool)?
         for tier in ProProduct.allCases {
             // An upgraded plan was replaced, not lost; the plan it became
@@ -301,29 +379,70 @@ final class Entitlements {
 
     // MARK: - Entitlement
 
-    private func apply(_ result: VerificationResult<StoreKit.Transaction>) async {
+    /// Finishes and reports a transaction, then re-reads ownership.
+    ///
+    /// Returns the transaction when it verified, so a purchase can judge its
+    /// own result from what Apple signed rather than from shared state.
+    @discardableResult
+    private func apply(_ result: VerificationResult<StoreKit.Transaction>) async
+        -> StoreKit.Transaction? {
         guard case .verified(let transaction) = result else {
             lastOutcome = .failed("Apple could not verify this purchase. Try Restore purchases or contact support.")
-            return
+            return nil
         }
         RevenueCatReporting.record(result)
         await transaction.finish()
         await refreshEntitlement()
+        return transaction
     }
+
+    /// Whether an entitlement read is running. The app's own offers wait for
+    /// it: a subscriber whose renewal is landing must not be judged on the
+    /// expired period (MON-02).
+    var isRefreshing: Bool { refreshTask != nil }
 
     /// Rebuilds the entitlement from what Apple currently says is owned.
     ///
-    /// `currentEntitlements` is the whole truth on purpose: it already
-    /// excludes expired subscriptions, refunded purchases and revoked family
-    /// sharing, so this method never has to decide those. What it adds is the
-    /// two facts the *UI* needs and the transaction does not carry — whether
-    /// a renewal is being retried, and whether it will renew at all.
+    /// Overlapping calls are coalesced. Every call starts a fresh read — the
+    /// caller may know something changed, so an older read is not good
+    /// enough — and then waits until the *newest* read has landed, however
+    /// many started meanwhile. The previous version had a superseded read
+    /// return early without assigning anything, so its caller went on with
+    /// the stale entitlement: a buyer was not thanked, and a subscriber whose
+    /// renewal arrived on foreground was nudged with the paywall.
     func refreshEntitlement() async {
         guard readsStoreKit else { return }
         refreshGeneration += 1
         let generation = refreshGeneration
+        refreshTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.readEntitlement(generation: generation)
+            // Only the newest read clears the slot; an older one finishing
+            // late must not make a running read look idle.
+            if generation == self.refreshGeneration { self.refreshTask = nil }
+        }
+        while let newest = refreshTask {
+            await newest.value
+        }
+    }
+
+    /// One read of Apple's ownership. Assigns only if no newer read started
+    /// while it ran (`generation`), so results land in the order reads began.
+    ///
+    /// `currentEntitlements` is the whole truth on purpose: it already
+    /// excludes expired subscriptions, refunded purchases and revoked family
+    /// sharing, so this method never has to decide those. What it adds is the
+    /// facts the *UI* needs and the transaction does not carry — whether a
+    /// renewal is being retried, and whether it will renew at all.
+    private func readEntitlement(generation: Int) async {
         var candidates: [UInt64: ProEntitlement] = [:]
         var subscriptionGroups = Set<String>()
+        // The group seen last time, so its status is asked for even when
+        // `currentEntitlements` has nothing in date and no product loaded —
+        // which is exactly the offline renewal this has to recognise.
+        if let known = defaults.string(forKey: Key.subscriptionGroup) {
+            subscriptionGroups.insert(known)
+        }
         for await result in StoreKit.Transaction.currentEntitlements {
             guard case .verified(let transaction) = result else { continue }
             if let group = transaction.subscriptionGroupID { subscriptionGroups.insert(group) }
@@ -347,43 +466,103 @@ final class Entitlements {
         // and lost Pro until they found a signal. `currentEntitlements` still
         // carries a grace-period transaction, and its group ID is enough to
         // ask StoreKit's on-device status for the deadline.
+        var verifiedSubscriptions: [ProEntitlement] = []
+        var lapseConfirmed = false
+        var retrying: ProProduct?
         for group in subscriptionGroups.sorted() {
             guard let statuses = try? await Product.SubscriptionInfo.status(for: group)
             else { continue }
             for status in statuses {
                 guard case .verified(let transaction) = status.transaction,
                       case .verified(let renewal) = status.renewalInfo,
-                      transaction.revocationDate == nil, !transaction.isUpgraded,
                       let tier = ProProduct(rawValue: transaction.productID), tier.isSubscription
                 else { continue }
+                // Apple saying the plan lapsed — expired, refunded, or a
+                // renewal it could not take — rules out assuming a renewal
+                // the device has not seen (`ProEntitlement.assumingRenewal`).
+                let state = status.state
+                if state == .expired || state == .revoked || state == .inBillingRetryPeriod {
+                    lapseConfirmed = true
+                }
+                if state == .inBillingRetryPeriod, transaction.revocationDate == nil {
+                    retrying = tier
+                }
+                guard transaction.revocationDate == nil, !transaction.isUpgraded else { continue }
                 // A family-shared status must not erase a separate active
                 // purchase of the same product. Match the transaction chain.
                 candidates[transaction.originalID] = nil
-                guard status.state == .subscribed || status.state == .inGracePeriod else { continue }
-                candidates[transaction.originalID] = ProEntitlement(
+                guard state == .subscribed || state == .inGracePeriod else { continue }
+                let verified = ProEntitlement(
                     grantedBy: tier, expiresAt: transaction.expirationDate,
-                    isInBillingRetry: status.state == .inGracePeriod,
+                    isInBillingRetry: state == .inGracePeriod,
                     willRenew: renewal.willAutoRenew,
-                    gracePeriodExpiresAt: status.state == .inGracePeriod
+                    gracePeriodExpiresAt: state == .inGracePeriod
                         ? renewal.gracePeriodExpirationDate : nil)
+                candidates[transaction.originalID] = verified
+                verifiedSubscriptions.append(verified)
             }
         }
         guard generation == refreshGeneration else { return }
-        let active = candidates.keys.sorted().compactMap { candidates[$0] }.filter { $0.isPro() }
-        entitlement = active.first { $0.grantedBy == .lifetime }
-            ?? active.max { accessDeadline($0) < accessDeadline($1) } ?? .free
-        if isPro { presentedGate = nil }
+
+        // Remember the group, for the next read that has nothing else to go
+        // on. One group exists; the newest seen is kept if that ever changes.
+        if let group = subscriptionGroups.sorted().last,
+           defaults.string(forKey: Key.subscriptionGroup) != group {
+            defaults.set(group, forKey: Key.subscriptionGroup)
+        }
+
+        let now = Date()
+        let active = candidates.keys.sorted().compactMap { candidates[$0] }
+            .filter { $0.isPro(asOf: now) }
+        let bestSubscription = active.filter { $0.grantedBy?.isSubscription == true }
+            .max { accessDeadline($0) < accessDeadline($1) }
+        var resolved = active.first { $0.grantedBy == .lifetime } ?? bestSubscription
+
+        // The cache holds only what Apple's status verified, renewal flag
+        // included; a bare `currentEntitlements` read defaults `willRenew` to
+        // true and must not teach the cache a renewal nobody confirmed.
+        if let verified = verifiedSubscriptions.filter({ $0.isPro(asOf: now) })
+            .max(by: { accessDeadline($0) < accessDeadline($1) }) {
+            Self.saveCachedSubscription(verified, to: defaults)
+        } else if lapseConfirmed {
+            Self.saveCachedSubscription(nil, to: defaults)
+        } else if resolved == nil {
+            resolved = ProEntitlement.assumingRenewal(
+                of: Self.loadCachedSubscription(from: defaults), asOf: now)
+        }
+
+        entitlement = resolved ?? .free
+        activeSubscription = bestSubscription
+            ?? (entitlement.unconfirmedRenewalUntil != nil ? entitlement : nil)
+        billingIssue = retrying
+        if isPro {
+            presentedGate = nil
+            // An Ask to Buy approval lands here, through the listener, long
+            // after `purchase()` returned `.pending`. Said in the same step
+            // that unlocks the game, so the thanks and the unlock arrive
+            // together and "awaiting approval" never sits beside an active
+            // Pro status (MON-03).
+            if let awaited = awaitingApproval, entitlement.grantedBy == awaited {
+                awaitingApproval = nil
+                lastOutcome = .purchased(awaited)
+            }
+        }
         scheduleExpiryRefresh()
     }
 
     private func accessDeadline(_ value: ProEntitlement) -> Date {
-        max(value.expiresAt ?? .distantPast, value.gracePeriodExpiresAt ?? .distantPast)
+        [value.expiresAt, value.gracePeriodExpiresAt, value.unconfirmedRenewalUntil]
+            .compactMap { $0 }.max() ?? .distantPast
     }
 
     private func scheduleExpiryRefresh() {
         expiryTask?.cancel()
-        guard entitlement.grantedBy?.isSubscription == true else { return }
-        let seconds = max(0.1, accessDeadline(entitlement).timeIntervalSinceNow + 0.1)
+        // A Lifetime owner's own subscription is watched too, so the
+        // Settings line about it does not outlive it.
+        let watched = entitlement.grantedBy?.isSubscription == true
+            ? entitlement : activeSubscription
+        guard let watched else { return }
+        let seconds = max(0.1, accessDeadline(watched).timeIntervalSinceNow + 0.1)
         expiryTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) }
             catch { return }
@@ -403,9 +582,17 @@ final class Entitlements {
                                                history: paywallHistory) else {
             return false
         }
+        clearStaleOutcome()
         presentationIsUnprompted = false
         presentedGate = gate
         return true
+    }
+
+    /// Drops a message that belongs to an earlier screen (MON-08). An
+    /// unapproved purchase is kept: "awaiting approval" is still true, and it
+    /// is what stops a child buying the same thing twice.
+    private func clearStaleOutcome() {
+        if lastOutcome != .pending { lastOutcome = nil }
     }
 
     /// Whether the open paywall is the app's own offer (first run, nudge)
@@ -419,8 +606,14 @@ final class Entitlements {
     /// that can only say "prices are unavailable" — a player on a plane
     /// landing their first flight — would burn it on the one screen that
     /// cannot sell anything. A player who asks still gets the sheet at once.
+    ///
+    /// Nor is one made while an entitlement read is running. The scene
+    /// awaits its refresh before offering, but a renewal arriving on the
+    /// transaction listener can start another; judging a subscriber by the
+    /// period that just ended opened the paywall over a paying customer
+    /// (MON-02). The offer comes on the next return instead.
     private var canMakeUnpromptedOffer: Bool {
-        presentedGate == nil && !products.isEmpty
+        presentedGate == nil && !products.isEmpty && !isRefreshing
     }
 
     /// The once-only offer made after the first completed flight.
@@ -428,6 +621,7 @@ final class Entitlements {
         guard canMakeUnpromptedOffer,
               PaywallPolicy.shouldOfferOnFirstRun(access: access,
                                                   history: paywallHistory) else { return }
+        clearStaleOutcome()
         presentationIsUnprompted = true
         presentedGate = .firstFlight
     }
@@ -445,6 +639,7 @@ final class Entitlements {
         guard canMakeUnpromptedOffer else { return }
         guard PaywallPolicy.shouldNudge(access: access,
                                         history: paywallHistory) else { return }
+        clearStaleOutcome()
         presentationIsUnprompted = true
         presentedGate = .direct
     }
@@ -457,8 +652,13 @@ final class Entitlements {
     /// later lapses they would resume with a spent nudge budget they never
     /// used. `purchase()` has already recorded the conversion by then, so the
     /// only thing left to do here is nothing.
+    ///
+    /// The same goes for a purchase waiting on Ask to Buy: the player said
+    /// yes and is waiting on a parent, and closing the sheet then used to
+    /// spend one of the four refusals (MON-17).
     func paywallDismissed() {
-        guard !isPro else { return }
+        clearStaleOutcome()
+        guard !isPro, awaitingApproval == nil else { return }
         recordPaywall(wasPurchase: false)
     }
 
@@ -480,18 +680,22 @@ final class Entitlements {
         products[tier]?.displayPrice
     }
 
-    /// The billing unit, singular ("week", "year"), for the price line.
+    /// The billing period's name for the price line: "week", "year", or
+    /// "3 months" for a plan longer than one unit. Core's wording, so a
+    /// quarterly plan added in App Store Connect is not sold "per month".
     func periodName(_ tier: ProProduct) -> String {
         guard let period = products[tier]?.subscription?.subscriptionPeriod else {
             return ""
         }
+        let unit: PaywallContent.IntroductoryOffer.Unit
         switch period.unit {
-        case .day: return period.value == 7 ? "week" : "day"
-        case .week: return "week"
-        case .month: return period.value == 12 ? "year" : "month"
-        case .year: return "year"
+        case .day: unit = .day
+        case .week: unit = .week
+        case .month: unit = .month
+        case .year: unit = .year
         @unknown default: return ""
         }
+        return PaywallContent.periodName(value: period.value, unit: unit)
     }
 
     /// The introductory offer, if this account may still take one, in the
@@ -557,7 +761,20 @@ final class Entitlements {
         guard let price = displayPrice(tier) else { return "Unlock Pro" }
         return PaywallContent.callToAction(
             introductory: tier.isSubscription ? introductoryOffer(tier) : nil,
-            standard: price, isSubscription: tier.isSubscription)
+            standard: price, period: periodName(tier),
+            isSubscription: tier.isSubscription)
+    }
+
+    /// The renewal terms for the offers actually on sale. Apple's free-trial
+    /// forfeiture clause is added when any plan this account can take
+    /// carries a free trial.
+    var subscriptionTerms: String {
+        for tier in ProProduct.allCases {
+            if let offer = introductoryOffer(tier), offer.paymentMode == .freeTrial {
+                return PaywallContent.subscriptionTerms(introductory: offer)
+            }
+        }
+        return PaywallContent.subscriptionTerms
     }
 
     /// The badge on a plan card, or `nil` for no badge.
@@ -635,6 +852,24 @@ final class Entitlements {
 
     private enum Key {
         static let history = "ae.paywallHistory"
+        /// The last subscription Apple's status verified (MON-06).
+        static let cachedSubscription = "ae.cachedSubscription"
+        /// The subscription group seen last, asked for at every read.
+        static let subscriptionGroup = "ae.subscriptionGroup"
+    }
+
+    private static func loadCachedSubscription(from defaults: UserDefaults) -> ProEntitlement? {
+        guard let data = defaults.data(forKey: Key.cachedSubscription) else { return nil }
+        return try? JSONDecoder().decode(ProEntitlement.self, from: data)
+    }
+
+    private static func saveCachedSubscription(_ value: ProEntitlement?,
+                                               to defaults: UserDefaults) {
+        guard let value, let data = try? JSONEncoder().encode(value) else {
+            defaults.removeObject(forKey: Key.cachedSubscription)
+            return
+        }
+        defaults.set(data, forKey: Key.cachedSubscription)
     }
 
     private static func loadHistory(from defaults: UserDefaults) -> PaywallPolicy.History {

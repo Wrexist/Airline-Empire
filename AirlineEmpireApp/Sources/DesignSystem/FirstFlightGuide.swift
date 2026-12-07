@@ -15,15 +15,18 @@ struct FirstFlightProgress: View {
                 HStack {
                     Text("Your first flight").font(.caption.weight(.semibold))
                     Spacer()
+                    // `AETheme.mutedText`, not `.secondary`: the system
+                    // secondary label is about 3.3:1 on this light card
+                    // (DS-06).
                     Text("\(model.completed.count) of \(OnboardingModel.Step.allCases.count) complete")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(AETheme.mutedText)
                 }
                 ProgressView(value: Double(model.completed.count),
                              total: Double(OnboardingModel.Step.allCases.count))
                     .tint(AETheme.accent)
                 if !compact, let step = model.nextStep {
                     Text(Vocab.onboardingStep(step))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(AETheme.mutedText)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -42,11 +45,17 @@ struct RouteFlightStatus: View {
     var body: some View {
         if let state = controller.snapshot, let route = state.routes[routeID],
            !route.assignedAircraft.isEmpty {
+            // One pass over every airline's flights, shared by the summary,
+            // the title and the detail. Each used to filter the whole world
+            // again, three scans per body at several snapshots a second
+            // (MGMT-27).
+            let routeFlights = state.flights.values.filter { $0.route == routeID }
             VStack(alignment: .leading, spacing: AETheme.spacingS) {
-                Label(title(state: state, route: route), systemImage: "airplane.departure")
+                Label(title(state: state, route: route, flights: routeFlights),
+                      systemImage: "airplane.departure")
                     .font(.subheadline.weight(.semibold))
                 Text(RouteScheduleSummary.text(
-                    flights: state.flights.values.filter { $0.route == routeID },
+                    flights: routeFlights,
                     now: state.clock.now,
                     paused: controller.speed == .paused,
                     hasOperationalAircraft: route.assignedAircraft.contains {
@@ -56,7 +65,7 @@ struct RouteFlightStatus: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("ae-route-schedule-summary")
                 DisclosureGroup("Schedule details") {
-                    Text(detail(state: state, route: route))
+                    Text(detail(state: state, route: route, flights: routeFlights))
                         .font(.caption).foregroundStyle(AETheme.mutedText)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 4)
@@ -80,34 +89,33 @@ struct RouteFlightStatus: View {
         }
     }
 
-    private func title(state: GameState, route: Route) -> String {
+    private static func isEnRoute(_ flight: Flight) -> Bool {
+        if case .enRoute = flight.phase { return true }
+        return false
+    }
+
+    private func title(state: GameState, route: Route, flights: [Flight]) -> String {
         if controller.speed == .paused { return "Time is paused" }
-        if state.flights.values.contains(where: { flight in
-            guard flight.route == routeID else { return false }
-            if case .enRoute = flight.phase { return true }
-            return false
-        }) { return "Flying" }
+        if flights.contains(where: Self.isEnRoute) { return "Flying" }
         if route.assignedAircraft.contains(where: { state.aircraft[$0]?.isOperational == true }) {
             return "Waiting for departure"
         }
         return "Waiting for aircraft readiness"
     }
 
-    private func detail(state: GameState, route: Route) -> String {
-        let next = state.flights.values.filter {
-            guard $0.route == routeID else { return false }
+    private func detail(state: GameState, route: Route, flights: [Flight]) -> String {
+        let next = flights.filter {
             switch $0.phase { case .scheduled, .boarding: return true; default: return false }
         }.min { $0.departureTime < $1.departureTime }
         if let next {
             let minutes = max(0, next.departureTime.rawMinutes - state.clock.now.rawMinutes)
             return "Next scheduled departure: \(next.from.raw) to \(next.to.raw), in \(Format.duration(minutes: minutes)) of game time. Delays may change this."
         }
-        if state.flights.values.contains(where: {
-            guard $0.route == routeID else { return false }
-            if case .enRoute = $0.phase { return true }
-            return false
-        }) {
-            return "Your aircraft is in the air. Follow the route on the map; ticket revenue is recorded after landing."
+        let airborne = flights.filter(Self.isEnRoute).count
+        if airborne > 0 {
+            return airborne == 1
+                ? "Your aircraft is in the air. Follow the route on the map; ticket revenue is recorded after landing."
+                : "\(airborne) of your aircraft are in the air. Follow the route on the map; ticket revenue is recorded after landing."
         }
         if !route.assignedAircraft.contains(where: { state.aircraft[$0]?.isOperational == true }) {
             return "Your aircraft is assigned. Check its delivery or maintenance status below before it can fly."

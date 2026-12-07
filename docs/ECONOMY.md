@@ -120,14 +120,18 @@ make money" breakdown).
   (operatingRevenue / operatingExpense / financing / capital) — money can
   never silently mis-bucket.
 - **Route P&L:** each route accumulates direct figures (revenue, fuel,
-  fees, crew, passengers) for the current month; the rollup closes them
+  fees, crew, passenger service, passengers, seats flown) for the current
+  month; revenue is taken at the fare the day's demand was booked at
+  (`Route.fareToday`), so a fare change applies from the next day's bookings; the rollup closes them
   into `economicsLastMonth` → `directOperatingProfit`, the number the route
   card explains. Fleet ownership and company overhead stay airline-level by
   design.
 
 ### Solvency (`SolvencySystem`, daily)
-- Balance below −¤2M for 7 consecutive days → **administration**: unassigned
-  owned aircraft fire-sell (70% of sale value) until solvent; creditors
+- Balance below −¤2M for 7 consecutive days → **administration**: idle
+  leases return, idle owned aircraft fire-sell (70% of sale value), then
+  aircraft come off routes weakest-first, until solvent; a route left with
+  no aircraft closes (slots released); creditors
   write off 30% of each loan (payments re-annuitized). One survival per
   airline.
 - A second failure — or a hole the fire sale cannot fill — **collapses** the

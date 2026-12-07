@@ -131,11 +131,12 @@ public enum PaywallContent {
     /// (App Store Review Guideline 3.1.2 and the "Offering Auto-Renewable
     /// Subscriptions" checklist).
     ///
-    /// It is a constant rather than a builder because every clause in it is
-    /// load-bearing: charge point, auto-renew, the 24-hour cancellation
-    /// window, the 24-hour charge window, where to manage it, and what
-    /// happens to an unused trial. Editing this for tone is how a submission
-    /// gets rejected.
+    /// Every clause in it is load-bearing: charge point, auto-renew, the
+    /// 24-hour cancellation window, the 24-hour charge window, and where to
+    /// manage it. Editing this for tone is how a submission gets rejected.
+    /// What happens to an unused free trial is the one clause that depends on
+    /// the offer, so it is added by `subscriptionTerms(introductory:)` rather
+    /// than stated for an offer that does not exist.
     public static let subscriptionTerms =
         "Payment is charged to your Apple Account at confirmation of "
         + "purchase. Subscriptions renew automatically unless cancelled at "
@@ -143,6 +144,18 @@ public enum PaywallContent {
         + "is charged for renewal within 24 hours of the period ending. "
         + "Manage or cancel in Settings → Apple Account → Subscriptions. Pro "
         + "Lifetime is a one-time purchase and does not renew."
+
+    /// The terms block for the offer actually on the screen.
+    ///
+    /// A free trial adds Apple's forfeiture clause. The offer can become a
+    /// free trial from an App Store Connect edit with no build, which is why
+    /// the clause follows the loaded offer instead of the one this build
+    /// shipped beside.
+    public static func subscriptionTerms(introductory: IntroductoryOffer?) -> String {
+        guard introductory?.paymentMode == .freeTrial else { return subscriptionTerms }
+        return subscriptionTerms + " Any unused portion of a free trial is "
+            + "forfeited when you buy a subscription."
+    }
 
     /// An introductory offer, described by its shape rather than assumed.
     ///
@@ -218,6 +231,24 @@ public enum PaywallContent {
     /// Seven days are a week and twelve months a year, because StoreKit has
     /// reported a one-week period as seven days and the copy should not
     /// change with it.
+    /// A billing period's name, for "per week" and "/3 months": the same
+    /// `span` the offer sentence uses, so a quarterly plan is "3 months"
+    /// rather than "month" and a seven-day period is still "week".
+    public static func periodName(value: Int, unit: IntroductoryOffer.Unit) -> String {
+        span(value, unit).text
+    }
+
+    /// "$8.99 per week", or "$24.99 every 3 months" for a period longer than
+    /// one unit — "per 3 months" is not how anyone says a price.
+    static func rate(_ price: String, period: String) -> String {
+        period.first?.isNumber == true ? "\(price) every \(period)" : "\(price) per \(period)"
+    }
+
+    /// The same rate, short enough for a button: "$8.99/week".
+    static func shortRate(_ price: String, period: String) -> String {
+        period.first?.isNumber == true ? "\(price) every \(period)" : "\(price)/\(period)"
+    }
+
     static func span(_ value: Int, _ unit: IntroductoryOffer.Unit)
         -> (count: Int, text: String) {
         var value = max(1, value)
@@ -253,10 +284,10 @@ public enum PaywallContent {
     public static func commitment(introductory: IntroductoryOffer?, standard: String,
                                   period: String) -> String {
         guard let introductory else {
-            return "\(standard) per \(period). Renews automatically until you cancel."
+            return "\(rate(standard, period: period)). Renews automatically until you cancel."
         }
-        return "\(introductoryTerms(introductory)), then \(standard) "
-            + "per \(period). Renews automatically until you cancel."
+        return "\(introductoryTerms(introductory)), then \(rate(standard, period: period)). "
+            + "Renews automatically until you cancel."
     }
 
     /// The same sentence for a product that does not renew.
@@ -266,24 +297,43 @@ public enum PaywallContent {
 
     /// The call to action.
     ///
-    /// It names the amount being charged today. "Start 7 days free" and
-    /// "Continue" both outperform this in a vacuum and both bury the number,
-    /// which is the thing App Review reads the screen for — and the thing a
-    /// player reads their bank statement for a week later. The refund and the
-    /// rejection are the same defect.
+    /// The button is the most conspicuous thing on the screen, so it carries
+    /// the billed amount. Guideline 3.1.2(c) rejects a subscription screen
+    /// that "promotes the free trial or introductory period more clearly and
+    /// conspicuously than the billed amount" — and a button reading "Start
+    /// for $0.99" above an $8.99-a-week renewal stated at body size was that
+    /// screen. With an offer, both amounts are in the button at the same
+    /// weight, the offer first because it is charged first: "$0.99 first
+    /// week, then $8.99/week". A free trial says "Free", never "$0.00".
     ///
-    /// With an offer, today's charge is the offer price in either paid mode
-    /// — the first instalment, or the whole up-front amount — and nothing
-    /// for a free trial, which says so instead of "Start for $0.00". The
-    /// commitment line above the button carries the renewal price in every
-    /// case.
+    /// `period` is the renewal period's name (`periodName(value:unit:)`).
     public static func callToAction(introductory: IntroductoryOffer?,
                                     standard: String,
+                                    period: String,
                                     isSubscription: Bool) -> String {
         if !isSubscription { return "Unlock Pro — \(standard)" }
-        guard let introductory else { return "Subscribe — \(standard)" }
-        if introductory.paymentMode == .freeTrial { return "Start free trial" }
-        return "Start for \(introductory.price)"
+        let renewal = shortRate(standard, period: period)
+        guard let introductory else { return "Subscribe — \(renewal)" }
+        return "\(shortIntroductoryTerms(introductory)), then \(renewal)"
+    }
+
+    /// The offer in a button's few words: "$0.99 first week", "Free for 3
+    /// days", "$0.99/month for 3 months". Same facts as
+    /// `introductoryTerms`, without "your".
+    static func shortIntroductoryTerms(_ offer: IntroductoryOffer) -> String {
+        let count = max(1, offer.periodCount)
+        let whole = span(offer.periodValue * count, offer.periodUnit)
+        let length = whole.count == 1 ? "first \(whole.text)" : "for \(whole.text)"
+        switch offer.paymentMode {
+        case .freeTrial:
+            return "Free \(length)"
+        case .payUpFront:
+            return "\(offer.price) \(length)"
+        case .payAsYouGo:
+            guard count > 1 else { return "\(offer.price) \(length)" }
+            let each = span(offer.periodValue, offer.periodUnit)
+            return "\(shortRate(offer.price, period: each.text)) \(length)"
+        }
     }
 
     /// The reassurance row under the button. Three claims, all of which the

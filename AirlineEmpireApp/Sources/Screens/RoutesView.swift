@@ -12,13 +12,27 @@ import AirlineEmpireCore
 /// deciding whether this game rewards attention (UIUX_FORENSIC_AUDIT UI-002).
 struct RoutesList: View {
     @Environment(GameController.self) private var controller
-    @State private var sort: RouteSort = .needsAttention
-    @State private var search = ""
+    /// Used when nobody above holds the list's state — the briefing, Finance
+    /// and Reputation push this list on its own and lose nothing by it.
+    @State private var ownState = RouteListState()
+    /// Held by `NetworkView`, which swaps this list for the fleet and back:
+    /// state owned here died with the swap, so a player's sort and search
+    /// were gone every time they checked an aircraft (APP-OPS-05).
+    private let heldState: Binding<RouteListState>?
     /// Supplied by whichever screen owns the "open a route" sheet, so the
     /// empty state can offer the action it is telling the player to take.
     /// Optional because the Dashboard reaches this list by navigation and has
     /// no sheet of its own to raise.
     var openRoute: (() -> Void)?
+
+    init(state: Binding<RouteListState>? = nil, openRoute: (() -> Void)? = nil) {
+        self.heldState = state
+        self.openRoute = openRoute
+    }
+
+    private var listState: Binding<RouteListState> { heldState ?? $ownState }
+    private var sort: RouteSort { listState.wrappedValue.sort }
+    private var search: String { listState.wrappedValue.search }
 
     var body: some View {
         Group {
@@ -36,7 +50,7 @@ struct RoutesList: View {
                 } else {
                     List {
                         if cards.isEmpty {
-                            RouteSearchEmptyState(search: $search)
+                            RouteSearchEmptyState(search: listState.search)
                                 .listRowSeparator(.hidden)
                                 .listRowBackground(Color.clear)
                         }
@@ -45,7 +59,8 @@ struct RoutesList: View {
                         // network was making money (MASTER PROMPT 4 §12).
                         // Hidden while searching, when a summary of everything
                         // would describe rows that are not on screen.
-                        if let network = controller.networkSummary, search.isEmpty {
+                        if let network = controller.networkSummary,
+                           SearchMatch.needle(search).isEmpty {
                             NetworkSummaryRow(summary: network)
                                 .aeListRow()
                         }
@@ -63,7 +78,7 @@ struct RoutesList: View {
                     .listStyle(.plain)
                     .aeScreenBackground()
                     // Keep search mounted even when its results are empty.
-                    .searchable(text: $search,
+                    .searchable(text: listState.search,
                                 placement: .navigationBarDrawer(displayMode: .always),
                                 prompt: "Airport code or city")
                     .aeAnimation(AEMotion.content, value: cards.count)
@@ -79,7 +94,7 @@ struct RoutesList: View {
 
     private var sortMenu: some View {
         Menu {
-            Picker("Sort", selection: $sort) {
+            Picker("Sort", selection: listState.sort) {
                 ForEach(RouteSort.allCases, id: \.self) { option in
                     Text(option.title).tag(option)
                 }
@@ -96,21 +111,24 @@ struct RoutesList: View {
         // this same file already matches city — so typing a city name here
         // used to produce "No matches" for routes plainly on screen.
         let catalog = controller.catalog
-        let filtered = search.isEmpty ? cards : cards.filter { card in
-            let needle = search.uppercased()
-            if card.origin.raw.uppercased().contains(needle)
-                || card.destination.raw.uppercased().contains(needle) {
-                return true
-            }
-            return [card.origin, card.destination].contains { code in
-                catalog?.airport(code)?.city.uppercased().contains(needle) == true
-            }
+        let needle = SearchMatch.needle(search)
+        let filtered = needle.isEmpty ? cards : cards.filter { card in
+            SearchMatch.matches(needle, in: [
+                card.origin.raw, card.destination.raw,
+                catalog?.airport(card.origin)?.city ?? "",
+                catalog?.airport(card.destination)?.city ?? ""
+            ])
         }
         switch sort {
         case .profit:
             return filtered.sorted { $0.thisMonthProfit.cents > $1.thisMonthProfit.cents }
         case .load:
-            return filtered.sorted { $0.loadFactor > $1.loadFactor }
+            // A route that has never flown has no load factor — its 0 is
+            // "not yet", not "empty" — so it sorts after every measured one.
+            return filtered.sorted {
+                Self.loadSortKey(hasFlown: $0.hasFlown, loadFactor: $0.loadFactor)
+                    > Self.loadSortKey(hasFlown: $1.hasFlown, loadFactor: $1.loadFactor)
+            }
         case .name:
             return filtered.sorted {
                 ($0.origin.raw, $0.destination.raw) < ($1.origin.raw, $1.destination.raw)
@@ -126,11 +144,36 @@ struct RoutesList: View {
     }
 
     private func attentionRank(_ card: RouteCardModel) -> Int {
-        if card.assignedAircraftCount == 0 { return 0 }
-        if card.thisMonthProfit.isNegative { return 1 }
-        if card.loadFactor < 0.5 { return 2 }
+        Self.attentionRank(assignedAircraft: card.assignedAircraftCount,
+                           isLosing: card.thisMonthProfit.isNegative,
+                           hasFlown: card.hasFlown, loadFactor: card.loadFactor)
+    }
+
+    /// Grounded, then losing, then thin loads, then the rest. A route that
+    /// has aircraft but has not flown yet has a load factor of 0 that means
+    /// "no flights", not "empty flights": it ranked as a thin route above
+    /// healthy ones while its own row said "load —" (APP-OPS-15).
+    static func attentionRank(assignedAircraft: Int, isLosing: Bool,
+                              hasFlown: Bool, loadFactor: Double) -> Int {
+        if assignedAircraft == 0 { return 0 }
+        if isLosing { return 1 }
+        if !hasFlown { return 3 }
+        if loadFactor < 0.5 { return 2 }
         return 3
     }
+
+    /// Sort key for "Load factor", highest first: unflown routes below any
+    /// measured load, including a measured 0%.
+    static func loadSortKey(hasFlown: Bool, loadFactor: Double) -> Double {
+        hasFlown ? loadFactor : -1
+    }
+}
+
+/// The sort and search of the route board, held by whoever must keep them
+/// across the list being taken off screen (see `RoutesList.heldState`).
+struct RouteListState: Equatable {
+    var sort: RouteSort = .needsAttention
+    var search = ""
 }
 
 /// Dismiss search from inside its environment so the next route tap navigates.
@@ -371,14 +414,6 @@ struct RouteDetailView: View {
         }
     }
 
-    private func cityPair(_ catalog: ContentCatalog) -> String {
-        guard let snapshot = controller.snapshot,
-              let route = snapshot.routes[routeID] else { return "Route" }
-        let origin = catalog.airport(route.origin)?.city ?? route.origin.raw
-        let destination = catalog.airport(route.destination)?.city ?? route.destination.raw
-        return "\(origin) – \(destination)"
-    }
-
     /// Where the money went. Month to date is what a young route has; the
     /// closed month sits beside it once there is one.
     private func breakdown(_ card: RouteCardModel, catalog: ContentCatalog) -> some View {
@@ -431,11 +466,18 @@ struct RouteDetailView: View {
                               Money(cents: -card.thisMonthBreakdown.crewCents),
                               Money(cents: -card.lastMonthBreakdown.crewCents),
                               showsLast: card.hasClosedMonth)
+                // Catering and cabin service per passenger. The route's direct
+                // profit has subtracted it since CORESIM-06; without this row
+                // the lines above would not add up to the total below.
+                comparisonRow("Passenger service",
+                              Money(cents: -card.thisMonthBreakdown.serviceCents),
+                              Money(cents: -card.lastMonthBreakdown.serviceCents),
+                              showsLast: card.hasClosedMonth)
                 Divider()
                 comparisonRow("Direct operating profit", card.thisMonthProfit,
                               card.lastMonthProfit, showsLast: card.hasClosedMonth,
                               emphasised: true)
-                Text("\(Format.count(card.thisMonthPassengers)) passengers this month · fleet costs and company overhead are airline-level (see Finance)")
+                Text("\(card.thisMonthPassengers == 1 ? "1 passenger" : "\(Format.count(card.thisMonthPassengers)) passengers") this month · fleet costs and company overhead are airline-level (see Finance)")
                     .font(.caption)
                     .foregroundStyle(AETheme.mutedText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -443,34 +485,66 @@ struct RouteDetailView: View {
         }
     }
 
-    /// Today's market, which the route has always known and never showed.
+    /// Today's bookings on this route, which it has always known and never
+    /// showed.
+    ///
+    /// `demand*Today` is the demand the market allocated to *this route* —
+    /// the player's share — not the market. It was labelled "People wanting
+    /// to fly today" under "Today's market", and on the Rivals tab it sat
+    /// right above the pair-wide total with the same words and a different
+    /// number (APP-OPS-01). It is named for what it is now; a contested pair
+    /// adds the market it is a share of, from the same figure the Rivals
+    /// card uses.
     private func demandSection(_ card: RouteCardModel, snapshot: GameState) -> some View {
-        AEPanel {
+        let competition = controller.catalog.flatMap {
+            snapshot.marketCompetition(for: card.id, catalog: $0)
+        }
+        let pairDemand = competition?.isContested == true ? competition?.marketDemandToday : nil
+        return AEPanel {
             VStack(alignment: .leading, spacing: AETheme.spacingS) {
-                AESectionHeader(text: "Today's market", systemImage: "person.3")
+                AESectionHeader(text: "Today's bookings", systemImage: "person.3")
                 if let route = snapshot.routes[card.id] {
                     let offered = route.demandOutboundToday + route.demandInboundToday
                     let left = route.remainingOutboundToday + route.remainingInboundToday
                     let taken = max(0, offered - left)
                     LazyVGrid(columns: instrumentColumns, spacing: 10) {
-                        AEInstrument(label: "People wanting to fly today",
+                        AEInstrument(label: "Booking with you today",
                                      value: Format.count(Int64(offered)), icon: "person.2")
-                        AEInstrument(label: "Seats you have sold today",
+                            .accessibilityIdentifier("ae-route-demand-mine")
+                        AEInstrument(label: "Seats sold today",
                                      value: Format.count(Int64(taken)), icon: "ticket",
                                      tint: AETheme.positive)
+                    }
+                    if let pairDemand {
+                        Text("Of \(Format.count(Int64(pairDemand))) on this pair today.")
+                            .font(.caption)
+                            .foregroundStyle(AETheme.mutedText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("ae-route-demand-pair")
                     }
                     if offered > 0 {
                         ProgressView(value: Double(taken) / Double(offered))
                             .tint(AETheme.accent)
-                        Text(left > 0
-                             ? "\(Format.count(Int64(left))) are still looking — more frequency or a lower fare would reach them."
-                             : "You are carrying everyone this market offers today. More frequency needs more demand, not more seats.")
+                        Text(Self.bookingNote(left: left))
                             .font(.caption)
                             .foregroundStyle(AETheme.mutedText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
+        }
+    }
+
+    /// The line under the bookings bar. "Everyone this market offers" was
+    /// false in a contested market, where the rest chose a rival.
+    static func bookingNote(left: Int) -> String {
+        switch left {
+        case ..<1:
+            "You are carrying every passenger who chose you today. More frequency needs more demand, not more seats."
+        case 1:
+            "1 is still looking — more frequency or a lower fare would reach them."
+        default:
+            "\(Format.count(Int64(left))) are still looking — more frequency or a lower fare would reach them."
         }
     }
 
@@ -564,12 +638,19 @@ struct RouteDetailView: View {
                                 }
                             }
                             Spacer()
-                            Button("Unassign") {
+                            // The frame sits inside the label: a Button
+                            // hit-tests its styled label, so a frame added
+                            // after it grew the layout and not the target —
+                            // this was a ~28pt caption button (APP-OPS-02).
+                            Button {
                                 controller.submit(unassign)
+                            } label: {
+                                Text("Unassign")
+                                    .font(.caption)
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.bordered)
-                            .font(.caption)
-                            .frame(minHeight: 44)
                             .disabled(blocked != nil)
                         }
                         if let blocked {
@@ -619,8 +700,30 @@ struct RouteDetailView: View {
                 // the original defect: an aeroplane the player owns silently
                 // missing from the picker is indistinguishable from a bug.
                 if !unavailable.isEmpty {
+                    // Aircraft busy on another route are summed in one line.
+                    // Listed one by one they were a wall of identical "Already
+                    // on a route" rows (12 of 13 in the store captures) that
+                    // buried the reasons a player can act on: range, runway,
+                    // delivery date.
+                    let busy = unavailable.filter {
+                        if case .alreadyAssigned? = $0.blocker { return true }
+                        return false
+                    }.count
+                    let explained = unavailable.filter {
+                        if case .alreadyAssigned? = $0.blocker { return false }
+                        return true
+                    }
                     VStack(alignment: .leading, spacing: 2) {
-                        ForEach(unavailable, id: \.aircraftID) { candidate in
+                        if busy > 0 {
+                            Text(busy == 1
+                                 ? "1 other aircraft is already flying a route."
+                                 : "\(busy) other aircraft are already flying routes.")
+                                .font(AEType.caption)
+                                .foregroundStyle(AETheme.mutedText)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("ae-route-busy-aircraft")
+                        }
+                        ForEach(explained, id: \.aircraftID) { candidate in
                             if let card = controller.fleetCard(candidate.aircraftID),
                                let blocker = candidate.blocker {
                                 HStack(spacing: AETheme.spacingXS) {
@@ -851,13 +954,6 @@ struct RouteDetailView: View {
     }
 }
 
-extension FleetCardModel {
-    /// Seat count for a fleet card, from the catalog the card was built with.
-    func seats(in catalog: ContentCatalog) -> Int {
-        catalog.aircraftType(typeCode)?.seats ?? 0
-    }
-}
-
 /// Opening a route.
 ///
 /// Rebuilt around one rule: **nothing here may surprise the player at the
@@ -919,6 +1015,18 @@ struct OpenRouteSheet: View {
     /// once and wasteful forty times a scroll — the same O(world)-per-frame
     /// mistake `GameController`'s derived caches exist to stop (UI-016).
     @State private var servableAirports: Set<AirportCode> = []
+    /// Whether the fleet — or anything this era sells — can fly the chosen
+    /// pair. Two scans of aircraft specs against Core's eligibility rule,
+    /// which `confirmRow` used to run on every pass of `body`, every tick
+    /// (APP-OPS-29); now run when the choice, the fleet or the day changes.
+    @State private var serviceability: Serviceability?
+
+    private struct Serviceability {
+        let from: AirportCode
+        let to: AirportCode
+        let fleet: Bool
+        let era: Bool
+    }
 
     private let prefill: FirstRouteSuggestion?
     private var selectedAirport: AirportCode?
@@ -985,6 +1093,19 @@ struct OpenRouteSheet: View {
         }
         .onChange(of: controller.mapRouteRequest) { _, request in
             if request != nil { dismiss() }
+        }
+        .onChange(of: destination) { refreshServiceability() }
+        // A submitted route that neither appears nor is refused — the
+        // session went away, or the refusal equalled one never cleared —
+        // used to leave this sheet disabled with Cancel disabled too, and no
+        // way out but force-quitting (APP-OPS-06). Give it a few seconds,
+        // then hand the controls back and say so.
+        .task(id: opening) {
+            guard opening else { return }
+            do { try await Task.sleep(for: Rejections.confirmationTimeout) } catch { return }
+            guard opening else { return }
+            opening = false
+            rejection = Rejections.notConfirmed
         }
         .navigationTitle("Open a route")
         .disabled(opening)
@@ -1259,7 +1380,9 @@ struct OpenRouteSheet: View {
 
     private func destinations(from: AirportCode, snapshot: GameState,
                               catalog: ContentCatalog) -> [Candidate] {
-        let needle = search.uppercased()
+        // Trimmed and diacritic-blind: autocorrect's trailing space matched
+        // nothing, and "Zurich" did not find Zürich (APP-OPS-09).
+        let needle = SearchMatch.needle(search)
         let existingMarkets = Set(snapshot.playerAirline.map { snapshot.routes(of: $0.id).map(\.market) } ?? [])
         return markets
             .compactMap { market -> Candidate? in
@@ -1272,9 +1395,9 @@ struct OpenRouteSheet: View {
                 case .fleet: guard market.servableNow else { return nil }
                 case .uncontested: guard market.incumbents == 0 else { return nil }
                 }
-                if !needle.isEmpty,
-                   !market.destination.raw.uppercased().contains(needle),
-                   !spec.city.uppercased().contains(needle) { return nil }
+                if !SearchMatch.matches(needle, in: [market.destination.raw, spec.city]) {
+                    return nil
+                }
                 return Candidate(
                     locked: !servableAirports.contains(market.destination),
                     code: market.destination, name: spec.name,
@@ -1299,6 +1422,32 @@ struct OpenRouteSheet: View {
         }
         markets = ranked
         idleCounts = counts
+        refreshServiceability()
+    }
+
+    private func refreshServiceability() {
+        guard let snapshot = controller.snapshot, let catalog = controller.catalog,
+              let player = snapshot.playerAirline,
+              let to = destination else {
+            serviceability = nil
+            return
+        }
+        let from = origin ?? player.homeAirport
+        let eligible: ([AircraftTypeSpec]) -> Bool = { specs in
+            specs.contains { spec in
+                catalog.routeEligibility(
+                    from: from, to: to,
+                    aircraftRangeKm: spec.rangeKm,
+                    aircraftRunwayRequirement: spec.runwayRequirement).isEmpty
+            }
+        }
+        let owned = snapshot.fleet(of: player.id)
+            .compactMap { catalog.aircraftType($0.typeCode) }
+        let era = catalog.orderedAircraftTypeCodes
+            .compactMap { catalog.aircraftType($0) }
+            .filter { snapshot.progression.era.allowedCategories.contains($0.category) }
+        serviceability = Serviceability(from: from, to: to,
+                                        fleet: eligible(owned), era: eligible(era))
     }
 
     private func destinationRow(_ candidate: Candidate) -> some View {
@@ -1311,8 +1460,18 @@ struct OpenRouteSheet: View {
                 entitlements.present(.airport)
                 return
             }
-            destination = candidate.code
-            if !fareTouched { fare = candidate.referenceFare.asDouble }
+            // A new destination starts at its own market fare, as a new
+            // origin already did. A touched fare used to carry over: $1,500
+            // set for a long-haul pair stayed on a 600 km one, past the end
+            // of that slider's range, and the first drag snapped it down
+            // (APP-OPS-16).
+            if destination != candidate.code {
+                destination = candidate.code
+                fareTouched = false
+                fare = candidate.referenceFare.asDouble
+            } else if !fareTouched {
+                fare = candidate.referenceFare.asDouble
+            }
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1454,26 +1613,11 @@ struct OpenRouteSheet: View {
             dailyRoundTrips: trips, ticketPrice: Money.dollars(Int64(fare)))
         let blocked = controller.precheck(command)
         // Who could fly it: the fleet, something the era's market sells, or
-        // nobody yet. Two spec scans against Core's own eligibility rule —
-        // the same arithmetic the destination rows rank by.
-        let canServe: (fleet: Bool, era: Bool) = {
-            guard let snapshot = controller.snapshot,
-                  let catalog = controller.catalog else { return (true, true) }
-            let eligible: ([AircraftTypeSpec]) -> Bool = { specs in
-                specs.contains { spec in
-                    catalog.routeEligibility(
-                        from: from, to: to,
-                        aircraftRangeKm: spec.rangeKm,
-                        aircraftRunwayRequirement: spec.runwayRequirement).isEmpty
-                }
-            }
-            let owned = snapshot.fleet(of: player.id)
-                .compactMap { catalog.aircraftType($0.typeCode) }
-            let era = catalog.orderedAircraftTypeCodes
-                .compactMap { catalog.aircraftType($0) }
-                .filter { snapshot.progression.era.allowedCategories.contains($0.category) }
-            return (eligible(owned), eligible(era))
-        }()
+        // nobody yet — worked out in `refreshServiceability`, against Core's
+        // own eligibility rule. Until it has been, no warning: the cache
+        // fills on the same pass that sets the destination.
+        let cached = serviceability.flatMap { $0.from == from && $0.to == to ? $0 : nil }
+        let canServe = (fleet: cached?.fleet ?? true, era: cached?.era ?? true)
         return VStack(alignment: .leading, spacing: AETheme.spacingS) {
             // The choice, restated where the action is. The rows carry the
             // detail; this carries the decision, and it is the only part
@@ -1526,6 +1670,12 @@ struct OpenRouteSheet: View {
             Button {
                 // The sheet stays open on refusal, keeping every input, and
                 // says why right here.
+                // Cleared first, so the refusal of *this* tap always reads
+                // as a change: one equal to an earlier refusal left set
+                // behind the sheet fired no `onChange`, and the sheet waited
+                // for an answer it had already been given (APP-OPS-06).
+                controller.clearRejection()
+                rejection = nil
                 if let refusal = controller.submit(command) {
                     rejection = refusal
                     controller.clearRejection()
@@ -1580,10 +1730,12 @@ struct RefusalNote: View {
                         Text(suggestion)
                     }
                 }
+            // Composed by `RejectionPresentation`, which closes each
+            // sentence; joining them here by hand ended some mid-sentence.
             case .reason:
-                Text(refusal.title + ". " + refusal.explanation)
+                Text(refusal.reason)
             case .advice:
-                Text(refusal.title + ". " + (refusal.suggestion ?? refusal.explanation))
+                Text(refusal.advice)
             }
         } icon: {
             Image(systemName: systemImage)

@@ -27,7 +27,8 @@ public struct RivalOffer: Equatable, Sendable {
     public let archetype: AIArchetype?
     public let routeID: RouteID
     public let fare: Money
-    /// Their fare over the player's: 0.8 means 20% under you.
+    /// Their fare over the player's, as the demand engine compares them
+    /// (ticket price times cabin yield): 0.8 means 20% under you.
     public let fareRatioToPlayer: Double
     public let dailyRoundTrips: Int
     public let reputationScore: Double
@@ -302,11 +303,15 @@ extension GameState {
                                                    tuning: tuning)
         let myDemand = mine.demandOutboundToday + mine.demandInboundToday
 
-        // Every other carrier on the pair, with today's allocation.
+        // Every other carrier flying the pair, with today's allocation. A
+        // rival route with no aircraft carries nobody — the demand engine
+        // and the AI both ignore it (`Route.isOperating`) — and counting it
+        // made a pair the player has to itself read as contested, "even"
+        // against an absent rival, with a fight headlined on Home.
         var offers: [(route: Route, airline: Airline, demand: Int)] = []
         var marketDemand = myDemand
         for id in orderedRouteIDs {
-            guard let route = routes[id], route.airline != player.id,
+            guard let route = routes[id], route.airline != player.id, route.isOperating,
                   route.sameMarket(origin: mine.origin, destination: mine.destination),
                   let airline = airlines[route.airline] else { continue }
             let demand = route.demandOutboundToday + route.demandInboundToday
@@ -321,13 +326,22 @@ extension GameState {
                 marketDemandToday: marketDemand, edge: nil, strongestRival: nil)
         }
 
+        // Fares as the demand engine prices them: ticket price times the
+        // cabin's yield (`DemandSystem.cabinYield`). A business-heavy cabin
+        // at a lower ticket price can be the dearer offer.
+        let myEffectiveFare = mine.ticketPrice.asDouble
+            * DemandSystem.cabinYield(route: mine, state: self, catalog: catalog)
+        func effectiveFare(_ route: Route) -> Double {
+            route.ticketPrice.asDouble
+                * DemandSystem.cabinYield(route: route, state: self, catalog: catalog)
+        }
         let rivals = offers.map { offer -> RivalOffer in
             RivalOffer(
                 airline: offer.airline.id, name: offer.airline.name,
                 livery: offer.airline.livery, archetype: offer.airline.aiProfile?.archetype,
                 routeID: offer.route.id, fare: offer.route.ticketPrice,
-                fareRatioToPlayer: mine.ticketPrice.cents > 0
-                    ? offer.route.ticketPrice.asDouble / mine.ticketPrice.asDouble : 1,
+                fareRatioToPlayer: myEffectiveFare > 0
+                    ? effectiveFare(offer.route) / myEffectiveFare : 1,
                 dailyRoundTrips: offer.route.dailyRoundTrips,
                 reputationScore: offer.airline.reputation.score,
                 isBasedOnPair: offer.airline.homeAirport == mine.origin
@@ -340,8 +354,8 @@ extension GameState {
         }
 
         // Standing against an even split of the carriers that actually
-        // carried demand today (a rival with no aircraft on the pair is on
-        // the list but not in the split). A route the player opened this
+        // carried demand today (a rival flying the pair but allocated
+        // nobody today is on the list but not in the split). A route the player opened this
         // morning has no allocation yet and has flown nothing: that is not
         // "losing at 0%", it is too early — run 113 photographed the former
         // on the day of entry (docs/RIVAL_PRESSURE_AUDIT.md §8).
@@ -367,7 +381,8 @@ extension GameState {
 
         // The edge: log-attractiveness terms, player minus strongest rival,
         // in the demand engine's own form — price utility is exponential in
-        // the fare ratio to the reference, the rest multiply.
+        // the fare ratio to the reference (fares times cabin yield, as the
+        // engine prices them), the rest multiply.
         var edge: MarketCompetition.Edge?
         if let strongest = rivals.first,
            let theirRoute = routes[strongest.routeID],
@@ -377,7 +392,7 @@ extension GameState {
            reference > 0 {
             let sensitivity = (tuning.priceSensitivityBusiness
                                + tuning.priceSensitivityLeisure) / 2
-            let fare = sensitivity * ((theirRoute.ticketPrice.asDouble - mine.ticketPrice.asDouble)
+            let fare = sensitivity * ((effectiveFare(theirRoute) - myEffectiveFare)
                                       / reference)
             let terms: [(MarketCompetition.Edge, Double)] = [
                 (.fare(playerAhead: fare > 0), fare),

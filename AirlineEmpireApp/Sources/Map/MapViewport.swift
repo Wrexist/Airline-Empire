@@ -1,4 +1,5 @@
 import SwiftUI
+import AirlineEmpireCore
 
 /// Canvas coordinates, including its bleed beneath the tab bar. Chrome is
 /// measured in the same space; camera gestures still use the entire canvas.
@@ -32,11 +33,17 @@ struct MapViewport: Equatable {
             let zoom: CGFloat = MapCamera.minZoom
             return (zoom, center(placing: CGPoint(x: 0.5, y: 0.5), zoom: zoom))
         }
-        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        var minY = first.y, maxY = first.y
         for point in finite {
-            minX = min(minX, point.x); maxX = max(maxX, point.x)
             minY = min(minY, point.y); maxY = max(maxY, point.y)
         }
+        // Longitude the short way round when the network clusters across the
+        // dateline (MapMath.framingSpan): Tokyo–Honolulu–Los Angeles is a
+        // quarter of the world, not nearly all of it. `maxX` may then be past
+        // 1, and so may the centre; the camera wraps it (`MapCamera.clamp`).
+        let span = MapMath.framingSpan(ofX: finite.map { Double($0.x) })
+        let minX = CGFloat(span?.min ?? Double(first.x))
+        let maxX = CGFloat(span?.max ?? Double(first.x))
         // A lone home airport should open with its region, not a tiny dot at
         // maximum zoom. For larger networks, each axis uses its actual pixels.
         let width = max(0.10, maxX - minX)
