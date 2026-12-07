@@ -639,8 +639,8 @@ jobs:
               # Fast diagnosis of live-map and modal transitions. This single
               # focused job cannot satisfy the five-journey release checker.
               MATRIX=$(jq -cn '{include: [
-                {shard: 0, name: "briefing", job: 35, ui: 25, run: true, measure: false,
-                 tests: "-only-testing:AirlineEmpireUITests/MapHomeUITests/testTheMapIsTheHomeScreen -only-testing:AirlineEmpireUITests/EconomyJourneyUITests/testAnAircraftFliesItsRouteOnTheMap"}
+                {shard: 0, name: "briefing", job: 75, ui: 60, run: true, measure: false,
+                 tests: "-only-testing:AirlineEmpireUITests/MapHomeUITests/testTheMapIsTheHomeScreen -test-iterations 8"}
               ]}') ;;
             acquisition)
               MATRIX=$(jq -cn '{include: [
