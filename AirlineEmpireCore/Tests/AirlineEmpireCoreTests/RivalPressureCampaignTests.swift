@@ -239,12 +239,17 @@ struct RivalPressureCampaignTests {
         // assigned — trips their aircraft could not fly, holding slots.
         // Frequency now follows the airframes they add (rotations plus the
         // one-trip request for the next airframe): MEASURED 9 at this seed,
-        // from the 2 a rival opens at.
+        // from the 2 a rival opens at — and 5 since RIV-06 (2026-12), when
+        // pricing markets at their settled frequency sent Aurora Atlantic's
+        // first airframe to London–Copenhagen and London–Berlin opened on
+        // day 18 as its second route, so the two share the airline's growth
+        // (docs/RIVAL_ESTIMATOR_2026-12.md §4). Still more than double the
+        // opening frequency, which is the claim.
         let share = try #require(report.shareAfterAWeek)
         #expect(share > 0.15 && share < 0.6)
         #expect(report.standingAfterAWeek != .alone && report.standingAfterAWeek != .tooEarly)
         #expect(report.edgeAfterAWeek != nil)
-        #expect(report.rivalMaxTrips >= 6)
+        #expect(report.rivalMaxTrips >= 5)
 
         // COMP-05: a retreat from the pair is not part of this seed's arc
         // any more (the London–Paris incumbent that left on day 248 never
