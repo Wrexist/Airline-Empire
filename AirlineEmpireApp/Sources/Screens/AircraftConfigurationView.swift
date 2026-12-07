@@ -421,9 +421,10 @@ struct AircraftConfigurationEditor: View {
         guard let id = aircraft.assignedRoute, let route = snapshot.routes[id] else { return "Estimates based on your assigned route" }
         let place = "\(route.origin.raw) – \(route.destination.raw) · \(route.distanceKm.formatted()) km"
         // No preview, no rotation count: "0 rotations/day" while the figures
-        // were still being worked out read as a measured zero.
-        guard let rotations = preview?.rotationsPerDay else { return place }
-        return "\(place) · \(rotations) \(rotations == 1 ? "rotation" : "rotations")/day"
+        // were still being worked out read as a measured zero. A fraction on
+        // long haul: a two-day rotation is half a round trip a day.
+        guard let trips = preview?.tripsPerDay else { return place }
+        return "\(place) · \(Format.roundTrips(perDay: trips))"
     }
     private func metric(_ title: String, _ value: String, change: String?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
