@@ -387,3 +387,10 @@ risk.
 **Release order:** the 6 Dec audit fixes (Xcode 26.6) → Xcode 27.1 + SHELL-07 +
 iPhone Duo screenshots → Phase D + E alone → lounge comfort. Uploads and App
 Review submissions stay with the owner.
+
+**Amendment, 7 Dec 2026:** releases 2 and 3 swap. On the `xcode-27` preview image
+the iOS 27.1 runtime accepts only the iPhone Duo, the map double-tap test fails on
+iOS 27.2, the Duo lane loses the app, and an older build cannot launch there
+(PR #59). Phase D + E therefore ships first on Xcode 26.6; the 27.1 switch with
+SHELL-07 waits for the image to leave preview, well before the April 2027 Duo
+screenshot requirement.
