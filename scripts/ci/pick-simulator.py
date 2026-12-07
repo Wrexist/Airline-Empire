@@ -40,14 +40,28 @@ def main():
                         help='override the status bar for captures (9:41, full battery)')
     args = parser.parse_args()
 
-    suffix = 'iOS-' + args.runtime.replace('.', '-')
+    # The pinned runtime first, then the image's other runtimes of the same
+    # major version, newest first. On the xcode-27 image the iOS 27.1 runtime
+    # is the iPhone Duo's alone (it lists one device type, and creating any
+    # iPhone or iPad on it fails with SimError 403); ordinary devices live on
+    # iOS 27.2 there.
+    major = args.runtime.split('.')[0]
+    others = sorted({r['identifier'].split('SimRuntime.')[-1]
+                     for r in simctl('runtimes')['runtimes']
+                     if r.get('isAvailable') and re.fullmatch(rf'iOS-{major}-[0-9]+', r['identifier'].split('SimRuntime.')[-1])},
+                    key=lambda i: [int(p) for p in re.findall(r'[0-9]+', i)], reverse=True)
+    suffixes = ['iOS-' + args.runtime.replace('.', '-')]
+    suffixes += [o for o in others if o not in suffixes]
 
     patterns = [(args.name, args.match)]
     if args.fallback:
         patterns.append((None, args.fallback))
     udid = None
-    for exact, expression in patterns:
-        udid = pick(args, suffix, exact, expression)
+    for suffix in suffixes:
+        for exact, expression in patterns:
+            udid = pick(args, suffix, exact, expression)
+            if udid:
+                break
         if udid:
             break
     if not udid:
@@ -74,13 +88,13 @@ def pick(args, suffix, exact, expression):
     if devices:
         device = max(devices, key=lambda d: preference(d['name']))
         udid = device['udid']
-        print(f"Using {device['name']} on iOS {args.runtime}: {udid}", file=sys.stderr)
+        print(f"Using {device['name']} on {suffix}: {udid}", file=sys.stderr)
     else:
         runtimes = [r for r in simctl('runtimes')['runtimes']
                     if r.get('isAvailable') and r['identifier'].endswith(suffix)]
         if not runtimes:
-            subprocess.run(['xcrun', 'simctl', 'list', 'runtimes'])
-            raise SystemExit(f'The iOS {args.runtime} simulator runtime is not on this runner image.')
+            print(f"No available runtime ends in {suffix}.", file=sys.stderr)
+            return None
         runtime = runtimes[0]
         supported = {t['identifier'] for t in runtime.get('supportedDeviceTypes', [])}
         # The runtime's own `supportedDeviceTypes` list is tried first but not
@@ -97,11 +111,11 @@ def pick(args, suffix, exact, expression):
                                   capture_output=True, text=True)
             if made.returncode == 0:
                 udid = made.stdout.strip()
-                print(f"Created {device_type['name']} on iOS {args.runtime}: {udid}", file=sys.stderr)
+                print(f"Created {device_type['name']} on {suffix}: {udid}", file=sys.stderr)
                 break
             print(f"Could not create {device_type['name']}: {made.stderr.strip()}", file=sys.stderr)
         if not udid:
-            print(f"Nothing matching {exact or expression!r} is supported on iOS {args.runtime}.",
+            print(f"Nothing matching {exact or expression!r} could be made on {suffix}.",
                   file=sys.stderr)
     return udid
 
