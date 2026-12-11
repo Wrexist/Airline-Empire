@@ -23,7 +23,7 @@ public struct AirportServiceReadModel: Equatable, Sendable {
         switch service {
         case .lounge:
             return ("Up to +\(Int((Double(level) * tuning.loungeComfortPerLevel * 100).rounded())) comfort points here",
-                    "Route comfort averages both airports and shares the aircraft comfort cap.")
+                    "Route comfort averages both airports and shares the aircraft comfort cap. Lounges also lift comfort reputation, by up to \(Int((tuning.loungeComfortReputationCap * 100).rounded())) points across the airline.")
         case .ground:
             let cut = Int((Double(level) * tuning.groundRiskReductionPerLevel * 100).rounded())
             return ("\(cut)% lower technical disruption risk",
@@ -45,6 +45,23 @@ public struct AirportServiceReadModel: Equatable, Sendable {
             let saving = Int(((1 - tuning.crewBaseCrewCostFactor) * 100).rounded())
             return ("Operating day \(clock(start))–\(clock(end)), crews \(saving)% cheaper",
                     "Routes from this airport: more rotations fit in a day.")
+        case .pier:
+            guard level > 0 else {
+                return ("Shared gates and the airport's slot pool", "Your flights at this airport.")
+            }
+            let slots = tuning.pierReservedSlots[safe: level - 1] ?? 0
+            let factor = tuning.pierTurnaroundFactor[safe: level - 1] ?? 1
+            let faster = Int(((1 - factor) * 100).rounded())
+            return ("\(slots) movements a day held for you beyond the shared pool; turnarounds \(faster)% quicker",
+                    "Your flights here: slots at a full airport, and quicker turns add rotations.")
+        case .transferCentre:
+            let window = "\(tuning.transferMinimumConnectMinutes) min–\(tuning.transferMaximumLayoverMinutes / 60) h"
+            guard level > 0 else {
+                return ("Point to point: travellers fly only your nonstops", "Your routes from this airport.")
+            }
+            let discount = Int((tuning.transferThroughFareDiscount * 100).rounded())
+            return ("Hub: travellers connect between your routes here",
+                    "Unserved demand between two of your destinations flies through this hub when your flights connect within \(window). Through fares \(discount)% under the two legs; connections fill seats your locals leave empty.")
         }
     }
 

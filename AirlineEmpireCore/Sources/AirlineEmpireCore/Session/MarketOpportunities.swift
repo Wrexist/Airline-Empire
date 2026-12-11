@@ -64,6 +64,12 @@ public struct MarketOpportunity: Equatable, Sendable {
     /// cannot pay for the aircraft that flies it.
     public var paysForItsAirframe: Bool { monthlyAfterAirframe > .zero }
 
+    /// When `origin` is one of the airline's hubs (a transfer centre open):
+    /// its other routes there this one would connect with, so the new spoke
+    /// also feeds connecting travellers. Zero elsewhere. Informational — the
+    /// ranking is demand and airframe economics, as before.
+    public var hubConnections: Int = 0
+
     public init(origin: AirportCode, destination: AirportCode,
                 destinationCity: String, distanceKm: Int,
                 expectedDailyPassengers: Int, referenceFare: Money,
@@ -143,6 +149,12 @@ extension GameState {
                 from: origin, to: destination,
                 aircraftRangeKm: spec.rangeKm,
                 aircraftRunwayRequirement: spec.runwayRequirement).isEmpty else { continue }
+            // Long haul flies a fraction of a round trip a day — half on a
+            // two-day rotation — and is priced so; a rotation too long to
+            // plan is no airframe for the pair.
+            let cycle = FlightSchedulingSystem.rotation(distanceKm: distanceKm, spec: spec,
+                                                        ops: catalog.tuning.ops)
+            guard cycle.isFlyable else { continue }
             let perDay = CompetitorAISystem.airframeDayEstimate(
                 origin: originSpec, destination: destinationSpec, distanceKm: distanceKm,
                 spec: spec, fareRatio: 1.0, serviceTier: .standard,
@@ -150,6 +162,8 @@ extension GameState {
                 rotationsPerDay: min(PlayerRouteDefaults.dailyRoundTrips,
                     FlightSchedulingSystem.roundTripsPerAircraftPerDay(
                         distanceKm: distanceKm, spec: spec, ops: catalog.tuning.ops)),
+                tripsPerDay: cycle.isLongHaul
+                    ? min(Double(PlayerRouteDefaults.dailyRoundTrips), cycle.tripsPerDay) : nil,
                 state: self, catalog: catalog, basis: .profit).value
             let monthly = perDay * 30 - spec.leaseMonthly.asDouble - payroll
             if best == nil || monthly > best!.monthly { best = (spec, monthly) }
@@ -297,6 +311,7 @@ extension GameState {
         // cost is a handful of evaluations rather than one per market.
         var qualifying: [MarketOpportunity] = []
         var rest: [MarketOpportunity] = []
+        let hubs = Set(player.designatedHubs)
         for (opportunity, _, _) in ranked {
             guard qualifying.count < limit else { break }
             let result = airframeResult(
@@ -306,7 +321,7 @@ extension GameState {
                 incumbents: routesByMarket[Route.market(opportunity.origin,
                                                         opportunity.destination)] ?? [],
                 catalog: catalog)
-            let priced = MarketOpportunity(
+            var priced = MarketOpportunity(
                 origin: opportunity.origin, destination: opportunity.destination,
                 destinationCity: opportunity.destinationCity,
                 distanceKm: opportunity.distanceKm,
@@ -317,6 +332,9 @@ extension GameState {
                 servableByEra: opportunity.servableByEra,
                 bestAirframe: result?.spec.code,
                 monthlyAfterAirframe: result?.monthly ?? .zero)
+            if hubs.contains(opportunity.origin) {
+                priced.hubConnections = (touchCounts[opportunity.origin] ?? 0)
+            }
             if priced.paysForItsAirframe {
                 qualifying.append(priced)
             } else if rest.count < limit {

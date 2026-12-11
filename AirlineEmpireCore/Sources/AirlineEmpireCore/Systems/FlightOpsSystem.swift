@@ -42,12 +42,33 @@ public struct FlightOpsSystem: SimulationSystem {
                         let outbound = flight.from == route.origin
                         let remaining = outbound ? route.remainingOutboundToday
                                                  : route.remainingInboundToday
-                        let sold = min(aircraft.cabin(for: spec).totalSeats, max(0, remaining))
+                        // Long haul flown less than daily also sells the days
+                        // without a departure: their passengers take this one.
+                        let backlog = Self.backlog(on: route, outbound: outbound,
+                                                   state: state, catalog: context.catalog)
+                        let sold = min(aircraft.cabin(for: spec).totalSeats, max(0, remaining) + backlog)
                         flight.passengers = sold
+                        let fromToday = min(sold, max(0, remaining))
                         if outbound {
-                            route.remainingOutboundToday = remaining - sold
+                            route.remainingOutboundToday = remaining - fromToday
                         } else {
-                            route.remainingInboundToday = remaining - sold
+                            route.remainingInboundToday = remaining - fromToday
+                        }
+                        // Connecting travellers board in their share of what
+                        // is left; the last flight of the day takes the rest.
+                        if var load = route.connectionsToday, sold > 0 {
+                            var leg = load.direction(outbound: outbound)
+                            if leg.remaining > 0, remaining > 0 {
+                                let connecting = min(leg.remaining,
+                                                     Int(Int64(sold) * Int64(leg.remaining) / Int64(remaining)))
+                                if connecting > 0 {
+                                    leg.remaining -= connecting
+                                    load.set(leg, outbound: outbound)
+                                    route.connectionsToday = load
+                                    flight.connectingPassengers = connecting
+                                    flight.connectingFare = leg.fare
+                                }
+                            }
                         }
                         state.routes[flight.route] = route
                     }
@@ -97,14 +118,32 @@ public struct FlightOpsSystem: SimulationSystem {
                         if flight.kind == .revenue, flight.passengers > 0,
                            var route = state.routes[flight.route] {
                             let spec = context.catalog.aircraftType(aircraft.typeCode)!
-                            // At the fare the day's passengers booked at, not
-                            // whatever the fare was changed to since.
-                            let revenue = Money(rounding: route.bookedFare.asDouble * Double(flight.passengers)
-                                * aircraft.cabin(for: spec).yieldMultiplier(tuning: context.catalog.tuning.cabin))
+                            let revenue: Money
+                            var memo = "\(flight.passengers) pax \(flight.from)-\(flight.to)"
+                            if let connecting = flight.connectingPassengers, connecting > 0,
+                               let fare = flight.connectingFare {
+                                // Locals pay the fare the day's passengers
+                                // booked at, not whatever the fare was changed
+                                // to since; connecting travellers this leg's
+                                // share of theirs, priced when they booked.
+                                let cabinYield = aircraft.cabin(for: spec).yieldMultiplier(tuning: context.catalog.tuning.cabin)
+                                let through = Money(rounding: fare.asDouble * Double(connecting) * cabinYield)
+                                revenue = Money(rounding: route.bookedFare.asDouble
+                                    * Double(flight.passengers - connecting) * cabinYield) + through
+                                memo += " (\(connecting) connecting)"
+                                route.economicsThisMonth.connectingPassengers =
+                                    (route.economicsThisMonth.connectingPassengers ?? 0) + Int64(connecting)
+                                route.economicsThisMonth.connectingRevenueCents =
+                                    (route.economicsThisMonth.connectingRevenueCents ?? 0) + through.cents
+                            } else {
+                                // At the fare the day's passengers booked at,
+                                // not whatever the fare was changed to since.
+                                revenue = Money(rounding: route.bookedFare.asDouble * Double(flight.passengers)
+                                    * aircraft.cabin(for: spec).yieldMultiplier(tuning: context.catalog.tuning.cabin))
+                            }
                             state.ledger.post(
                                 airline: aircraft.owner, category: .ticketRevenue,
-                                amount: revenue, at: now,
-                                memo: "\(flight.passengers) pax \(flight.from)-\(flight.to)")
+                                amount: revenue, at: now, memo: memo)
                             route.economicsThisMonth.revenueCents += revenue.cents
                             route.economicsThisMonth.passengers += Int64(flight.passengers)
                             state.routes[flight.route] = route
@@ -140,6 +179,19 @@ public struct FlightOpsSystem: SimulationSystem {
             state.flights[flightID] = flight
             state.aircraft[flight.aircraft] = aircraft
         }
+    }
+
+    /// Passengers a departure on a long-haul route flown less than daily
+    /// takes beyond today's: the days between its departures in this
+    /// direction (`FlightSchedulingSystem.demandDaysPerDeparture`), at
+    /// today's demand. None on a route flown every day.
+    static func backlog(on route: Route, outbound: Bool, state: GameState,
+                        catalog: ContentCatalog) -> Int {
+        let days = FlightSchedulingSystem.demandDaysPerDeparture(route: route, state: state,
+                                                                 catalog: catalog)
+        guard days > 1 else { return 0 }
+        let today = outbound ? route.demandOutboundToday : route.demandInboundToday
+        return Int((Double(max(0, today)) * (days - 1)).rounded(.down))
     }
 
     /// The books a revenue flight closes when it is done: route stats, the
@@ -195,6 +247,14 @@ public struct FlightOpsSystem: SimulationSystem {
                     route.remainingInboundToday = min(
                         route.demandInboundToday,
                         route.remainingInboundToday + flight.passengers)
+                }
+                // Its connecting travellers go back to the day's connections.
+                if let connecting = flight.connectingPassengers, connecting > 0, var load = route.connectionsToday {
+                    let outbound = flight.from == route.origin
+                    var leg = load.direction(outbound: outbound)
+                    leg.remaining = min(leg.booked, leg.remaining + connecting)
+                    load.set(leg, outbound: outbound)
+                    route.connectionsToday = load
                 }
             }
             state.routes[flight.route] = route
@@ -274,7 +334,8 @@ public struct FlightOpsSystem: SimulationSystem {
             state.routes[flight.route] = route
         }
 
-        let until = context.current + .minutes(state.turnaroundMinutes(spec: spec, airline: owner))
+        let until = context.current + .minutes(state.turnaroundMinutes(
+            spec: spec, airline: owner, at: flight.to, tuning: catalog.tuning.airportServices))
         flight.phase = .turnaround(until: until)
         context.emit(.flightArrived(id: flightID, route: flight.route,
                                     delayMinutes: flight.delayMinutes))

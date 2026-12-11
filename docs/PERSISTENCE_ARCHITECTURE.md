@@ -207,3 +207,20 @@ persist in the mission. `contract.lastAcceptedMonth` in event cooldowns records
 the calendar month of acceptance, preventing repeated claims after completion
 or reload. Existing v12 clients refuse the newer envelope instead of attempting
 to decode unknown mission kinds.
+
+## Addendum: v18 (2026-12-07)
+
+Hub Phase D + E (docs/HUB_PROGRESSION_PLAN.md §5, decision D-018) take the
+format to **v18**: the dedicated pier and the transfer centre in
+`AirportFacilities`, the Hub status, each airline's connecting flows for the
+day and monthly transfers per hub, each route's `connectionsToday`, a
+flight's connecting passengers and fare, and the connecting share of a
+route's month. Every field is optional, so `MigrationV17AddHubConnections`
+only moves the version; the bump exists so a v17 build refuses a save that
+may hold a pier, a transfer centre or the Hub status instead of dropping
+them. The 6 Dec audit fields (`Route.fareToday`, `RouteMonthEconomics`
+`serviceCents`/`seatsFlown`) were added inside v17 as optional keys.
+`RealOlderSaveTests.realV17SaveLoadsAndRuns` opens a save the v17 engine
+wrote (`AirlineEmpireApp/UITests/Fixtures/v17-before-hub-connections.json`),
+flies it a month and re-saves it as v18. A v18 save cannot be opened by
+1.2.x builds, which is why D + E ship in a release of their own.

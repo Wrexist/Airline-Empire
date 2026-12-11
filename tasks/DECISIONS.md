@@ -375,11 +375,22 @@ risk.
   builds, so it never shares a release with other risk.
 - **Terminal congestion (plan §9.5): no, not now.** 2–1. A penalty for everyone
   whose cure sits in Pro eras reads as a nerf to sell the fix.
-- **Lounge feeds comfort reputation (§9.7): yes, after D + E.** 3–0.
+- **Lounge feeds comfort reputation (§9.7): yes, after D + E.** 3–0. **Done**
+  (branch `claude/lounge-comfort`): seat-weighted route lounge comfort lifts
+  the comfort target by at most 5 points (`loungeComfortReputationCap`),
+  quoted on the Passenger Experience and station cards.
 - **Game Center hub achievements (§9.8): keep hub moments in-game.** 3–0. The 17
   live achievements already total 1,000 points.
 - **Xcode 27.1: with the next release, never in the same release as D + E.** 3–0.
-- **Plan §10 findings:** already fixed on main (D-017); regression tests to add.
+- **Plan §10 findings:** already fixed on main (D-017). **Done:** regression
+  tests in `PlanFindingsRegressionTests`; §10 struck as resolved.
 **Release order:** the 6 Dec audit fixes (Xcode 26.6) → Xcode 27.1 + SHELL-07 +
 iPhone Duo screenshots → Phase D + E alone → lounge comfort. Uploads and App
 Review submissions stay with the owner.
+
+**Amendment, 7 Dec 2026:** releases 2 and 3 swap. On the `xcode-27` preview image
+the iOS 27.1 runtime accepts only the iPhone Duo, the map double-tap test fails on
+iOS 27.2, the Duo lane loses the app, and an older build cannot launch there
+(PR #59). Phase D + E therefore ships first on Xcode 26.6; the 27.1 switch with
+SHELL-07 waits for the image to leave preview, well before the April 2027 Duo
+screenshot requirement.

@@ -409,10 +409,11 @@ public struct CompetitorAISystem: SimulationSystem {
                     && $0.sameMarket(origin: origin, destination: destination)
             }) { out.append(candidate(.alreadyServed)); continue }
             // Slots for the initial frequency at both ends?
+            // The shared pool as the route command reads it: a player's pier
+            // holds its own slots outside it.
             let movements = Route.dailySlotMovements(roundTrips: tuning.initialRoundTrips)
-            if state.world.slotsUsed(at: origin) + movements > originSpec.slotCapacityPerDay
-                || state.world.slotsUsed(at: destination) + movements
-                    > destinationSpec.slotCapacityPerDay {
+            if movements > state.slotsAvailable(to: airline.id, at: origin, catalog: catalog)
+                || movements > state.slotsAvailable(to: airline.id, at: destination, catalog: catalog) {
                 out.append(candidate(.noSlots)); continue
             }
 
@@ -546,21 +547,33 @@ public struct CompetitorAISystem: SimulationSystem {
                                         origin: AirportSpec, destination: AirportSpec,
                                         state: GameState, catalog: ContentCatalog,
                                         rotationsPerDay: Int? = nil,
+                                        tripsPerDay: Double? = nil,
                                         basis: RankingBasis = shippedRankingBasis) -> Double {
         let ops = catalog.tuning.ops
-        let rotations = rotationsPerDay ?? FlightSchedulingSystem.roundTripsPerAircraftPerDay(
-            distanceKm: distanceKm, spec: spec, ops: ops)
-        guard rotations > 0 else { return 0 }
-        // The flights that will fly, not the ones that will be scheduled
-        // (TD-035): `rotations × 2` over-read every flight-scaled line and
-        // the seat cap by 3% on a loose day and 20% on a packed one, which
-        // read as a bias toward small airframes (their shorter turnarounds
-        // pack the day tighter). Priced per flying day, then scaled by the
-        // days the airframe is not in a check — a day in the hangar
-        // carries nobody, so the seat cap applies to a flying day.
-        let operation = ScheduleRealisation.expectedOperation(
-            distanceKm: distanceKm, spec: spec, rotationsPerDay: rotations,
-            ops: ops, fleet: catalog.tuning.fleet)
+        let operation: ScheduleRealisation.Operation
+        if let tripsPerDay {
+            // A long-haul rotation flown less than daily (the player's
+            // estimates), as a fraction of a round trip a day. The rivals
+            // fly day routes only, and `ScheduleRealisation` walks a day
+            // route's day, so the fraction is priced as planned.
+            guard tripsPerDay > 0 else { return 0 }
+            operation = ScheduleRealisation.Operation(flightsPerFlyingDay: tripsPerDay * 2,
+                                                      availability: 1)
+        } else {
+            let rotations = rotationsPerDay ?? FlightSchedulingSystem.roundTripsPerAircraftPerDay(
+                distanceKm: distanceKm, spec: spec, ops: ops)
+            guard rotations > 0 else { return 0 }
+            // The flights that will fly, not the ones that will be scheduled
+            // (TD-035): `rotations × 2` over-read every flight-scaled line and
+            // the seat cap by 3% on a loose day and 20% on a packed one, which
+            // read as a bias toward small airframes (their shorter turnarounds
+            // pack the day tighter). Priced per flying day, then scaled by the
+            // days the airframe is not in a check — a day in the hangar
+            // carries nobody, so the seat cap applies to a flying day.
+            operation = ScheduleRealisation.expectedOperation(
+                distanceKm: distanceKm, spec: spec, rotationsPerDay: rotations,
+                ops: ops, fleet: catalog.tuning.fleet)
+        }
         let flights = operation.flightsPerFlyingDay
         let carried = min(passengersPerDay, flights * Double(spec.seats))
         let fare = DemandSystem.referenceFare(distanceKm: distanceKm,
@@ -609,12 +622,16 @@ public struct CompetitorAISystem: SimulationSystem {
         public let demand: DemandSystem.ServiceDemand
         /// Revenue, or profit on the `.profit` basis, for one airframe day.
         public let value: Double
+        /// Round trips a day as priced, a fraction on long haul; equal to
+        /// `rotationsPerDay` on a day route.
+        public let tripsPerDay: Double
 
         public init(rotationsPerDay: Int, demand: DemandSystem.ServiceDemand,
-                    value: Double) {
+                    value: Double, tripsPerDay: Double? = nil) {
             self.rotationsPerDay = rotationsPerDay
             self.demand = demand
             self.value = value
+            self.tripsPerDay = tripsPerDay ?? Double(rotationsPerDay)
         }
     }
 
@@ -631,21 +648,25 @@ public struct CompetitorAISystem: SimulationSystem {
         origin: AirportSpec, destination: AirportSpec, distanceKm: Int,
         spec: AircraftTypeSpec, fareRatio: Double, serviceTier: ServiceTier,
         reputationMultiplier: Double = 1.0, incumbents: [Route] = [],
-        rotationsPerDay: Int? = nil, state: GameState, catalog: ContentCatalog,
+        rotationsPerDay: Int? = nil, tripsPerDay: Double? = nil,
+        state: GameState, catalog: ContentCatalog,
         basis: RankingBasis = shippedRankingBasis) -> AirframeDayEstimate {
         let rotations = rotationsPerDay ?? FlightSchedulingSystem.roundTripsPerAircraftPerDay(
             distanceKm: distanceKm, spec: spec, ops: catalog.tuning.ops)
+        // A fraction, when given, prices long haul flown less than daily.
+        let trips = tripsPerDay ?? Double(rotations)
         let demand = DemandSystem.serviceDemand(
             origin: origin.code, destination: destination.code, spec: spec,
-            roundTripsPerDay: rotations, fareRatio: fareRatio,
+            tripsPerDay: trips, fareRatio: fareRatio,
             reputationMultiplier: reputationMultiplier, incumbents: incumbents,
             state: state, catalog: catalog)
         let value = airframeDayValue(
             distanceKm: distanceKm, passengersPerDay: demand.capturedPerDay, spec: spec,
             fareRatio: fareRatio, serviceTier: serviceTier, origin: origin,
             destination: destination, state: state, catalog: catalog,
-            rotationsPerDay: rotations, basis: basis)
-        return AirframeDayEstimate(rotationsPerDay: rotations, demand: demand, value: value)
+            rotationsPerDay: rotations, tripsPerDay: tripsPerDay, basis: basis)
+        return AirframeDayEstimate(rotationsPerDay: rotations, demand: demand, value: value,
+                                   tripsPerDay: trips)
     }
 
     /// Deterministic candidate scoring: the pool an entrant could plan
@@ -717,8 +738,10 @@ public struct CompetitorAISystem: SimulationSystem {
             guard let airport = catalog.airport(end) else { return false }
             if airport.runwayClass < spec.runwayRequirement { return false }
         }
-        // The assignment validator refuses a round trip longer than the
-        // day, and an airframe that cannot get to either end (CORESIM-01).
+        // Rivals fly day routes only: a round trip longer than the day is a
+        // long-haul rotation, which their network planning does not price.
+        // The assignment validator also refuses an airframe that cannot get
+        // to either end (CORESIM-01).
         guard FlightSchedulingSystem.roundTripsPerDay(spec: spec, on: route, state: state,
                                                       catalog: catalog) > 0 else { return false }
         if route.servesAirport(location) { return true }

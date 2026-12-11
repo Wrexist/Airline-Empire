@@ -32,6 +32,11 @@ public struct Route: Equatable, Codable, Sendable {
     /// expensive fare. Nil before the first booking day (and in saves from
     /// before it), when `ticketPrice` applies.
     public var fareToday: Money?
+    /// The travellers connecting at a hub inside today's demand above (set by
+    /// `ConnectingDemandSystem`, sold at boarding with everyone else). Nil on
+    /// every route that carries none, so a network without a transfer centre
+    /// saves exactly as it did before connections existed.
+    public var connectionsToday: ConnectingLoad?
     /// Direct operating P&L attribution (docs/ECONOMY.md): current month
     /// accumulates live; previous month is the closed, comparable figure.
     public var economicsThisMonth: RouteMonthEconomics
@@ -152,10 +157,17 @@ public struct RouteMonthEconomics: Equatable, Codable, Sendable {
     /// denominator for a recent load factor (`loadFactor`), where
     /// `RouteStats` only holds lifetime counters. 0 in older saves.
     public var seatsFlown: Int64
+    /// Of `passengers` and `revenueCents`: the travellers connecting at a hub
+    /// and this leg's share of their through fares. Nil until the route has
+    /// carried one, which keeps older saves and point-to-point networks as
+    /// they were.
+    public var connectingPassengers: Int64?
+    public var connectingRevenueCents: Int64?
 
     public init(revenueCents: Int64 = 0, fuelCents: Int64 = 0, feesCents: Int64 = 0,
                 crewCents: Int64 = 0, serviceCents: Int64 = 0, passengers: Int64 = 0,
-                seatsFlown: Int64 = 0) {
+                seatsFlown: Int64 = 0,
+                connectingPassengers: Int64? = nil, connectingRevenueCents: Int64? = nil) {
         self.revenueCents = revenueCents
         self.fuelCents = fuelCents
         self.feesCents = feesCents
@@ -163,13 +175,18 @@ public struct RouteMonthEconomics: Equatable, Codable, Sendable {
         self.serviceCents = serviceCents
         self.passengers = passengers
         self.seatsFlown = seatsFlown
+        self.connectingPassengers = connectingPassengers
+        self.connectingRevenueCents = connectingRevenueCents
     }
 
     private enum CodingKeys: String, CodingKey {
         case revenueCents, fuelCents, feesCents, crewCents, serviceCents, passengers, seatsFlown
+        case connectingPassengers, connectingRevenueCents
     }
 
-    // Saves from before service cost and seats were tracked have neither.
+    // Saves from before service cost and seats were tracked have neither,
+    // and a route that never carried a connecting traveller has no
+    // connecting figures.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         revenueCents = try c.decode(Int64.self, forKey: .revenueCents)
@@ -179,6 +196,8 @@ public struct RouteMonthEconomics: Equatable, Codable, Sendable {
         serviceCents = try c.decodeIfPresent(Int64.self, forKey: .serviceCents) ?? 0
         passengers = try c.decode(Int64.self, forKey: .passengers)
         seatsFlown = try c.decodeIfPresent(Int64.self, forKey: .seatsFlown) ?? 0
+        connectingPassengers = try c.decodeIfPresent(Int64.self, forKey: .connectingPassengers)
+        connectingRevenueCents = try c.decodeIfPresent(Int64.self, forKey: .connectingRevenueCents)
     }
 
     /// Direct operating profit (costs are stored positive).
@@ -190,5 +209,43 @@ public struct RouteMonthEconomics: Equatable, Codable, Sendable {
     /// (nothing flown, or a month from a save before seats were tracked).
     public var loadFactor: Double? {
         seatsFlown > 0 ? Double(passengers) / Double(seatsFlown) : nil
+    }
+}
+
+/// The connecting travellers inside a route's bookable demand for the day,
+/// by direction (docs/HUB_PROGRESSION_PLAN.md §4 #6). They are part of
+/// `demandOutboundToday` / `demandInboundToday`, not extra to them; this only
+/// says how many of those seats are connections and what each one pays.
+public struct ConnectingLoad: Equatable, Codable, Sendable {
+    public struct Direction: Equatable, Codable, Sendable {
+        /// Connecting travellers in the day's demand this way.
+        public var booked: Int
+        /// Of those, still to board.
+        public var remaining: Int
+        /// This leg's share of their through fares, per traveller, before
+        /// the cabin's yield.
+        public var fare: Money
+
+        public init(booked: Int = 0, remaining: Int = 0, fare: Money = .zero) {
+            self.booked = booked
+            self.remaining = remaining
+            self.fare = fare
+        }
+    }
+
+    public var outbound: Direction
+    public var inbound: Direction
+
+    public init(outbound: Direction = Direction(), inbound: Direction = Direction()) {
+        self.outbound = outbound
+        self.inbound = inbound
+    }
+
+    public var booked: Int { outbound.booked + inbound.booked }
+
+    public func direction(outbound isOutbound: Bool) -> Direction { isOutbound ? outbound : inbound }
+
+    public mutating func set(_ direction: Direction, outbound isOutbound: Bool) {
+        if isOutbound { outbound = direction } else { inbound = direction }
     }
 }

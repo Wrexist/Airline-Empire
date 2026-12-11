@@ -1,15 +1,25 @@
-New in 1.2.1
+New in 1.3
 
-In the 3D Hub View, gate tags now show the full bookings-against-seats count instead of cutting it off.
+Hubs that connect. Open a transfer centre at your main base and it becomes a Hub. Travelers between two of your destinations now change planes there whenever no nonstop serves them, filling the seats your local passengers leave empty. Timing matters: a connection works from 30 minutes to 5 hours after landing, so a tight timetable earns more. Watch them cross the transfer hall in the 3D Hub View, and follow connecting numbers on your routes, in Finance and in Insights.
 
-New in 1.2
+Your own pier. Give a busy Hub a dedicated pier: slots reserved for your airline on top of the shared pool, faster turnarounds at your own gates, and a pier painted in your colors.
 
-3D Hub View: see your home airport as a living diorama. Your jets turn around at their gates while passengers board, ground crew work the apron and travelers fill the terminal. Every gate shows its bookings against the seats, and every departure shows what it carried. Build your lounge, ground services depot, maintenance hangar and crew base right on the airfield, and watch them go up. Requires iOS 18 or later.
+Long haul over several days. A round trip longer than a day now flies as a rotation across days, so your widebodies can take on the longest routes in the game.
 
-Game Center: 17 achievements for the milestones you already chase, and three leaderboards ranking passengers flown, network size and fleet. Entirely optional.
+The transfer centre and pier open in the National era.
 
-A warmer first session: watch your very first takeoff, on a map that responds instantly.
+Also new
+- Lounges now raise your comfort reputation, not only demand.
+- Efficient Turnarounds adds a round trip wherever the shorter turn fits one.
+- Rival airlines raise their fares again after you leave a route and close routes they no longer fly.
+- If an autosave ever fails, you see it straight away, with Try again and Export backup. A daily restore point protects every campaign.
+- Route detail explains why an aircraft cannot fly a route.
+- The subscribe button always shows the amount you will be billed.
 
-Fixes for a crash, VoiceOver and Dynamic Type.
+Fixes
+- Double tap zooms the map again on iOS 27.
+- Restore Purchases tells you when a subscription has ended.
+- Finance no longer shows a losing month in green.
+- Many smaller fixes across the map, fleet, finance and the 3D Hub View.
 
-Free to play, offline, no ads and no timers.
+Your saved airlines carry over to 1.3 automatically.

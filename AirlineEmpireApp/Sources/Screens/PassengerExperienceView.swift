@@ -228,7 +228,8 @@ struct PassengerExperienceView: View {
                 driverCard(
                     icon: "chair.lounge", title: "Comfort",
                     value: player.reputation.comfort,
-                    detail: comfortDetail(comfort))
+                    detail: Self.comfortDetail(comfort,
+                                               loungeCap: catalog.tuning.airportServices.loungeComfortReputationCap))
                 driverCard(
                     icon: "tag", title: "Value",
                     value: player.reputation.valuePerception,
@@ -257,11 +258,19 @@ struct PassengerExperienceView: View {
         return "Reputation multiplies demand. It blends punctuality \(Format.percent(w.punctuality)), reliability \(Format.percent(w.reliability)), service \(Format.percent(w.service)), comfort \(Format.percent(w.comfort)) and value \(Format.percent(w.valuePerception)), and moves both ways over weeks, not days."
     }
 
-    private func comfortDetail(_ comfort: FleetComfortSnapshot?) -> String {
+    /// The comfort card's text. The lounge figures are Core's: the lift
+    /// after the clamp at 100% and the tuning's cap (plan §9.7), so the copy
+    /// cannot promise more than the drift delivers.
+    static func comfortDetail(_ comfort: FleetComfortSnapshot?, loungeCap: Double) -> String {
+        let cap = Int((loungeCap * 100).rounded())
         guard let comfort else {
-            return "Seat-weighted comfort of your cabins: premium seats and onboard upgrades. Aircraft age affects reliability, not comfort."
+            return "Seat-weighted comfort of your cabins: premium seats and onboard upgrades. Lounges on your routes add up to \(cap) points. Aircraft age affects reliability, not comfort."
         }
-        return "Seat-weighted comfort of your cabins across \(comfort.aircraftCount) aircraft — \(Format.percent(comfort.premiumSeatShare)) premium seats, \(Format.decimal(comfort.upgradeLevelsPerSeat, places: 1)) onboard upgrade levels per seat. Aircraft age affects reliability, not comfort."
+        let points = Int((comfort.loungeGain * 100).rounded())
+        let lounges = points > 0
+            ? "Your lounges add \(points) \(points == 1 ? "point" : "points") of a possible \(cap)."
+            : "Lounges at the airports your aircraft fly from add up to \(cap) points."
+        return "Seat-weighted comfort of your cabins across \(comfort.aircraftCount) aircraft — \(Format.percent(comfort.premiumSeatShare)) premium seats, \(Format.decimal(comfort.upgradeLevelsPerSeat, places: 1)) onboard upgrade levels per seat. \(lounges) Aircraft age affects reliability, not comfort."
     }
 
     private func driverCard(icon: String, title: String, value: Double,

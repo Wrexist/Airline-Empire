@@ -150,10 +150,24 @@ final class StoreKitPurchaseTests: XCTestCase {
         defer { store.clearTransactions(); store.resetToDefaultState() }
         let entitlements = freshEntitlements()
         await entitlements.start()
-        _ = try XCTUnwrap(entitlements.products[.weekly], "StoreKit did not load the weekly product")
+        let weekly = try XCTUnwrap(entitlements.products[.weekly], "StoreKit did not load the weekly product")
         try await buy(.weekly, with: entitlements)
         XCTAssertTrue(entitlements.isPro)
         try store.expireSubscription(productIdentifier: ProProduct.weekly.rawValue)
+        // Wait for Apple's status to say the plan expired. Until it does,
+        // `readEntitlement` keeps Pro by assuming the renewal the device has
+        // not seen yet (`ProEntitlement.assumingRenewal`): the intended
+        // offline behaviour, and why "Pro still on" kept failing this test
+        // on loaded runners (main 19f8cc4, #61) however long it polled.
+        let group = try XCTUnwrap(weekly.subscription?.subscriptionGroupID)
+        var lapseReported = false
+        for _ in 0..<300 {
+            let states = (try? await Product.SubscriptionInfo.status(for: group))?
+                .map(\.state) ?? []
+            if states.contains(.expired) { lapseReported = true; break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(lapseReported, "The StoreKit session never reported the plan expired")
         for _ in 0..<50 {
             await entitlements.refreshEntitlement()
             if !entitlements.isPro { break }

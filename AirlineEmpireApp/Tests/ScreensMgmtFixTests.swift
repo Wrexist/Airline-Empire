@@ -61,6 +61,15 @@ final class ScreensMgmtFixTests: XCTestCase {
         XCTAssertTrue(sentence.contains("value \(Format.percent(w.valuePerception))"), sentence)
     }
 
+    /// The comfort card quotes the lounge cap from Core's tuning (plan §9.7).
+    @MainActor
+    func testComfortDetailQuotesTheLoungeCap() {
+        let cap = AirportFacilityTuning.standard.loungeComfortReputationCap
+        let points = Int((cap * 100).rounded())
+        let detail = PassengerExperienceView.comfortDetail(nil, loungeCap: cap)
+        XCTAssertTrue(detail.contains("Lounges on your routes add up to \(points) points."), detail)
+    }
+
     /// Administration copy no longer promises the flying fleet is safe.
     func testAdministrationCopyMentionsMoreThanIdleAircraft() {
         XCTAssertFalse(Vocab.administrationConsequence.contains("idle aircraft at"))
