@@ -278,16 +278,16 @@ pushes for you._
 
 ### English (U.S.)
 
-**Promotional Text** — 159/170 characters
+**Promotional Text** — 163/170 characters
 
 ```text
-New: your hub airport in 3D. Passengers board, crews turn your jets around, your lounge rises. 94 real airports, rivals that fight back, no ads, fully offline.
+New: build a Hub. Open a transfer centre and passengers connect through your airport, add your own pier and fly long haul over several days. No ads, fully offline.
 ```
 
 > The only field that can be changed **without submitting a new version**.
 > Keep anything time-bound here and nothing permanent.
 
-**Description** — 2907/4000 characters
+**Description** — 3235/4000 characters
 
 ```text
 Your first aircraft. Your first profitable route. Your airline, growing into an empire.
@@ -305,6 +305,9 @@ Understand what your airline earns and where the money goes. Route breakdowns, m
 
 OUTSMART A CHANGING WORLD
 Compete with AI airlines as they expand and adjust their fares. Seasonal demand, fuel prices, storms and world events keep your strategy moving. Build a reputation through the service your passengers experience.
+
+GROW A HUB THAT CONNECTS
+On iOS 18 or later, see your home airport in 3D as your jets turn around at the gates. Build a lounge, a crew base and a maintenance hangar, then open a transfer centre and let travelers change planes at your hub. Add a dedicated pier in your colors and fly long-haul rotations that span several days.
 
 EARN YOUR NEXT MILESTONE
 Grow through five eras: Startup, Regional, National, International and Empire. The full game includes 94 real airports across nine world regions and three starting scenarios. Progress opens new opportunities to build the airline your way.
@@ -350,16 +353,16 @@ https://wrexist.github.io/Airline-Empire/
 
 ### English (U.K.)
 
-**Promotional Text** — 162/170 characters
+**Promotional Text** — 167/170 characters
 
 ```text
-New: your hub airport in 3D. Passengers board, crews turn your jets round, your lounge rises. 94 real airports, rivals that fight back, no adverts, fully offline.
+New: build a Hub. Open a transfer centre and passengers connect through your airport, add your own pier and fly long haul over several days. No adverts, fully offline.
 ```
 
 > The only field that can be changed **without submitting a new version**.
 > Keep anything time-bound here and nothing permanent.
 
-**Description** — 2911/4000 characters
+**Description** — 3240/4000 characters
 
 ```text
 Your first aircraft. Your first profitable route. Your airline, growing into an empire.
@@ -377,6 +380,9 @@ Understand what your airline earns and where the money goes. Route breakdowns, m
 
 OUTSMART A CHANGING WORLD
 Compete with AI airlines as they expand and adjust their fares. Seasonal demand, fuel prices, storms and world events keep your strategy moving. Build a reputation through the service your passengers experience.
+
+GROW A HUB THAT CONNECTS
+On iOS 18 or later, see your home airport in 3D as your jets turn round at the gates. Build a lounge, a crew base and a maintenance hangar, then open a transfer centre and let travellers change planes at your hub. Add a dedicated pier in your colours and fly long-haul rotations that span several days.
 
 EARN YOUR NEXT MILESTONE
 Grow through five eras: Startup, Regional, National, International and Empire. The full game includes 94 real airports across nine world regions and three starting scenarios. Progress opens new opportunities to build the airline your way.
@@ -446,16 +452,19 @@ the decorative illustration is not used here. The shot list and captions are in
 - **Phone Number** — `+46723241663`
 - **Email** — `isacmolin@gmail.com`
 
-**Notes** — 3995/4000 characters
+**Notes** — 3975/4000 characters
 
 ```text
 Airline Empire is a single-player airline management simulation. No sign-in is required.
+
+NEW IN 1.3
+A transfer centre makes the main base a Hub where passengers connect; a dedicated pier adds slots; long-haul trips can span days. In-game cash only, National era. No new purchases or data collection.
 
 WHAT THE APP DOES NOT DO
 • No account, no sign-in, no user-generated content, no social features, no chat.
 • Gameplay works offline. Prices, purchases and Restore purchases use Apple's StoreKit services and need a connection. Legal and support links open web pages. When reopened, the simulation catches up a little, capped at one game week.
 • No advertising or cross-app tracking. RevenueCat uses anonymous purchase history for functionality and analytics. Gameplay stays local. The privacy label declares purchase history, not linked to identity and not used for tracking; private UserDefaults use (CA92.1) covers preferences and Pro offer history.
-• No gambling, no loot boxes, no randomised paid rewards. The only randomness is the simulation's own seeded world generation, which the player sets and can repeat.
+• No gambling, loot boxes or randomised paid rewards; the only randomness is the player's own repeatable world seed.
 
 IN-APP PURCHASES
 The app is free to play. One entitlement, "Airline Empire Pro", sold three ways — a subscription group of two plans plus one non-consumable:
@@ -476,12 +485,12 @@ SEEING THE PAYWALL
 Home → tap the airline-state strip to open the briefing → Settings → "Airline Empire Pro". It also appears once after completing the first flight, and whenever a locked control is tapped. Restore Purchases, Terms of Use and Privacy Policy are on the paywall and in Settings.
 
 HOW TO SEE THE GAME QUICKLY
-1. Launch, name an airline and choose a seed, then found it. Founder is the free, well-funded start ($90M). Entrepreneur ($60M) and Magnate ($35M, the harder start) require Pro; they are not needed to review the first playable loop.
-2. Home opens on the map. Tap its next-action card to open the aircraft market, read the recommended aircraft and route, and lease an aircraft. The market closes after acquisition.
+1. Launch, name an airline, choose a seed and found it. Founder ($90M) is free; Entrepreneur and Magnate need Pro and are not needed to review the first loop.
+2. Home opens on the map. Tap its next-action card to open the aircraft market and lease the recommended aircraft.
 3. Tap the suggested route on Home, review the pre-filled route sheet, and open the route.
 4. Open the route detail and assign the aircraft you leased.
 5. Set the speed to 4×. Flights depart and arrive; use "Follow a flight" to follow one on the map. A month boundary closes a statement in Finance.
-6. Open the briefing and Settings, then save and quit. A session recap appears. Continue the saved airline to verify persistence. Export/import backups are also in Settings and use Files.
+6. Save and quit from Settings; a session recap appears. Continue the saved airline to verify persistence. Backup export/import is in Settings.
 
 AGE RATING
 No violence, sexual content, profanity, substances, gambling or horror. The subject is running an airline: money, aircraft, schedules and reputation. Aircraft losses are modelled as financial and reputational events only; no crash, casualty or injury is depicted anywhere.
@@ -526,21 +535,22 @@ Airline Empire is a single-player airline management simulation. Found an airlin
 
 Gameplay works offline without a game account. Optional Pro purchases and Restore purchases use Apple's App Store services and need a connection. Free players use Founder, the nearest twenty airports and the first two eras; existing operations remain playable at the expansion boundary.
 
-WHAT IS IN THIS BUILD (1.0, resubmitted September 2026)
-- App Review rejected 1.0 under Guideline 2.1(b): the three Pro products were not in the same submission as the version. Pro Weekly, Pro Yearly, Pro Lifetime and their subscription group are now submitted together with the app.
-- App Review rejected 1.0 under Guideline 2.3.3: the store screenshots were decorative artwork with a minority of app UI. The listing is now the app itself, full screen and unretouched, with a compact caption.
-- Home, fleet, routes, finance, progression, the briefing, world events and competitors, and the aircraft market were rebuilt this cycle. The market now compares airframes for one route with the route, its fare and its frequency held still.
-- A crash on Home in build 1 (28 August 2026) - a date precondition reached from the daily digest - is fixed and has a regression test.
+WHAT IS IN THIS BUILD (1.3.0, build 18)
+- Hubs that connect: open a transfer centre at your main base (National era) and the airport becomes a Hub. Passengers between two of your destinations change planes there when no nonstop serves them.
+- A dedicated pier at a Hub: reserved slots beyond the shared pool and faster turnarounds at your own gates.
+- Long haul over several days: a round trip longer than a day flies as a rotation across days.
+- Lounges raise comfort reputation. Efficient Turnarounds adds a round trip where the shorter turn fits one.
+- Saves move to format 18. Airlines saved by 1.2.1 open and keep playing.
+- Fixes from a whole-game audit: autosave failures are shown with Try again and Export backup, rivals recover fares after you leave, the map's double tap zooms on iOS 27, and Restore Purchases says when a subscription has ended.
 
 WHAT TO TEST
-1. Found a free airline. Home should open on the map with a next action and no immediate purchase offer.
-2. Open the aircraft market from Home, choose a route, read the comparison for that route, and sign a lease. The market should close and the aircraft should appear in your fleet.
-3. Open a suggested route from Home, then assign the aircraft from the route detail screen.
-4. Run at 1x, 4x and 16x. Follow a live flight using the map menu, then drag to release the camera. Check departure, arrival and feed updates.
-5. Advance to the next day and cross a month boundary; inspect route results and the Finance statement.
-6. Save and quit, then continue. Check date, cash, fleet and network. Export a backup, quit, and import it into a fresh campaign slot where your plan permits another save.
-7. Background mid-flight and return. Rehearse termination, low-storage failure and retry on a test device; existing campaigns must remain recoverable.
-8. In the App Store sandbox, test Pro purchase, cancellation, pending approval, restore and expiry, including the weekly introductory offer (pay as you go, first week at the reduced price). After expiry, existing operations should continue while new paid expansion is blocked.
+1. Open an airline saved in 1.2.1. Check date, cash, fleet, routes and hub buildings, then fly a few days at 4x.
+2. In a Pro campaign, reach the National era, open a transfer centre at your main base and connect at least two spokes. After a day, look for connecting passengers on the routes, in Finance and in Insights, and for the transfer hall in the 3D Hub View.
+3. Build a dedicated pier at the Hub. Check that the extra slots and shorter turnarounds show on its routes, and that the pier appears in your colours.
+4. Assign a widebody to the longest route it can reach. Its rotation should span more than one day and keep flying.
+5. Build a lounge and watch comfort reputation over the following weeks.
+6. Double tap the map to zoom, especially on iOS 27.
+7. In the sandbox, let a weekly subscription lapse, then tap Restore Purchases. It should say the subscription ended.
 
 WHAT WE MOST WANT TO HEAR ABOUT
 Report crashes, unreadable layouts, controls that do not respond, slow or hot devices, missing saves, incorrect purchase access, and numbers whose assumptions are unclear. Include device, iOS version, scenario, seed and steps. Do not include account passwords or payment details.
