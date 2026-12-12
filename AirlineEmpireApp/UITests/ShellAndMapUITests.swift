@@ -204,7 +204,7 @@ final class ShellAndMapUITests: AEUITestCase {
 
         // ── Aircraft detail, via the fleet board ──────────────────────────
         openTab("Airline")
-        app.buttons["Fleet"].tap()
+        guard openAirlineSection("Fleet") else { return }
         let browse = app.buttons["Browse the market"]
         require(browse, "the market entry point")
         browse.tap()
@@ -379,8 +379,11 @@ final class ShellAndMapUITests: AEUITestCase {
             .matching(identifier: "ae-market-spec-Seats").firstMatch
         let marketList = app.descendants(matching: .any)
             .matching(identifier: "ae-market-list").firstMatch
+        // At the largest text the advice card and the first aircraft's title
+        // fill several screens before its specifications; on the iOS 27
+        // sheet eight 35% swipes stopped at the aircraft's name (PR #59).
         guard scrollUntil(seats, "aircraft specifications at accessibility size",
-                          in: marketList) else { return }
+                          swipes: 16, in: marketList) else { return }
         if seats.frame.midY > marketList.frame.intersection(window).midY {
             marketList.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
                 .press(forDuration: 0.05, thenDragTo:
