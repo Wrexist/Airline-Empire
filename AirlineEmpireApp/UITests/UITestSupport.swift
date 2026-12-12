@@ -1115,8 +1115,19 @@ class AEUITestCase: XCTestCase {
         _ = dismissSimulatorSetupBanner()
         // SwiftUI replaces accessibility nodes as the world and milestone
         // overlays update. Resolve the visible control for each interaction.
+        // Wait for the control rather than reading it once. Right after a
+        // seven-morning advance the clock can still be finishing it, and the
+        // control is not tappable for that moment. On the slower Xcode 27.1
+        // runner the single read landed inside that window and the journey
+        // stopped a day into February (HorizonArrivalUITests, PR #59).
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { [weak self] _, _ in
+            guard let self else { return false }
+            self.dismissOptionalFreeOffer()
+            let candidate = self.labelledButton(label)
+            return candidate.exists && candidate.isEnabled && candidate.isHittable
+        }, object: nil)
         let button = labelledButton(label)
-        guard button.exists, button.isEnabled, button.isHittable,
+        guard XCTWaiter.wait(for: [ready], timeout: 15) == .completed,
               waitUntilStill(button) else {
             checkpoint("TIME-control-not-ready")
             return false
