@@ -884,7 +884,12 @@ struct HomeAirportPicker: View {
                     .buttonStyle(.aePress)
                 }
             }
-            .searchable(text: $search, prompt: "City, country or code")
+            // Pinned in the navigation bar like every other search here. A
+            // bare `.searchable` is the system's to place, and on iOS 27 a
+            // sheet's search collapsed out of view: the field never appeared
+            // (HorizonArrivalUITests on the Xcode 27.1 build, PR #59).
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "City, country or code")
             .navigationTitle("Choose a home")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
