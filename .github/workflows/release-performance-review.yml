@@ -12,12 +12,16 @@ permissions:
   contents: read
 jobs:
   compare:
-    runs-on: macos-26
+    # The xcode-27 image is the one with Xcode 27.1 (docs/IPHONE_DUO.md).
+    runs-on: xcode-27
     timeout-minutes: 55
     env:
-      # The toolchain ios-testflight.yml archives with ("Select Xcode 26.6"),
-      # so captures show what ships; the simulator runtime stays pinned below.
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      # The toolchain ios-testflight.yml archives with ("Select Xcode 27.1"),
+      # so the candidate is measured as it ships. The baseline commit is
+      # rebuilt with the same toolchain, so both sides share one compiler;
+      # if that older source stops compiling under 27.1, move the baseline
+      # forward rather than the toolchain back.
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     steps:
       # Before anything that shells out through xcrun: when the image drops
       # the pinned Xcode, say so instead of failing on "path not found".
@@ -42,9 +46,10 @@ jobs:
           cp AirlineEmpireApp/UITests/UITestSupport.swift comparison/baseline/AirlineEmpireApp/UITests/
           shasum -a 256 comparison/*/AirlineEmpireApp/UITests/Fixtures/rival-pressure-late-game.json
           git rev-parse HEAD > comparison/candidate-sha.txt
-          xcrun simctl create 'Release comparison' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max com.apple.CoreSimulator.SimRuntime.iOS-26-2 > comparison/simulator-id.txt
-          xcrun simctl boot "$(cat comparison/simulator-id.txt)"
-          xcrun simctl bootstatus "$(cat comparison/simulator-id.txt)" -b
+          # One device for both variants, picked like every other lane: the
+          # 27.1 runtime on this image takes only the iPhone Duo, so the
+          # picker falls back to the image's newest other iOS 27 runtime.
+          python3 scripts/ci/pick-simulator.py --runtime 27.1 --name 'iPhone 17 Pro Max' --fallback '^iPhone [0-9]+ Pro Max$' | tail -1 > comparison/simulator-id.txt
       - name: Measure baseline then candidate on the same simulator
         run: |
           set -o pipefail

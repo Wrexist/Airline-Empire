@@ -75,12 +75,13 @@ on:
         default: ''
       xcode:
         description: >-
-          Toolchain. 27.1 validates and archives with Xcode 27.1 (iOS 27.1 SDK)
-          on the xcode-27 image, adds the iPhone Duo lane, and is what makes
-          the build run edge to edge on iPhone Duo (docs/IPHONE_DUO.md).
+          Toolchain. 27.1 (the default) validates and archives with Xcode 27.1
+          (iOS 27.1 SDK) on the xcode-27 image, runs the iPhone Duo lane, and
+          is what makes the build run edge to edge on iPhone Duo
+          (docs/IPHONE_DUO.md). 26.6 is the fallback on macos-26, without Duo.
         type: choice
-        options: [default, '27.1']
-        default: default
+        options: ['27.1', '26.6']
+        default: '27.1'
 
 concurrency:
   # Never two archives at once: they would race for build numbers and produce
@@ -257,7 +258,7 @@ jobs:
       candidate_sha: ${{ needs.preflight.outputs.candidate-sha }}
       # The phone journeys run on the toolchain the archive will use.
       xcode: ${{ inputs.xcode }}
-      duo: ${{ inputs.xcode == '27.1' }}
+      duo: ${{ inputs.xcode != '26.6' }}
 
   launch-validation:
     name: Launch safety validation
@@ -265,11 +266,13 @@ jobs:
     uses: ./.github/workflows/launch-safety.yml
     with:
       candidate_sha: ${{ needs.preflight.outputs.candidate-sha }}
+      # StoreKit, too, is tested on the toolchain the archive will use.
+      xcode: ${{ inputs.xcode }}
 
   archive:
     name: Archive and upload (macOS, 10x)
     needs: [preflight, full-validation, launch-validation]
-    runs-on: ${{ inputs.xcode == '27.1' && 'xcode-27' || 'macos-26' }}
+    runs-on: ${{ inputs.xcode == '26.6' && 'macos-26' || 'xcode-27' }}
     # A hung compile must not sit on a 10x runner until the six-hour default.
     timeout-minutes: 75
     outputs:
@@ -305,18 +308,18 @@ jobs:
         with:
           node-version: '22'
 
-      # iPhone Duo lays the app out edge to edge only when it is built with
-      # the iOS 27.1 SDK; the xcode-27 image defaults to 27.0.
+      # Pin the toolchain rather than take the image's default: build 1.2.1
+      # (17) was archived with whatever macos-26 defaulted to that day (26.6)
+      # while launch safety ran 26.2. A pin changes only when someone changes
+      # it here. iPhone Duo lays the app out edge to edge only when it is
+      # built with the iOS 27.1 SDK, and the xcode-27 image defaults to 27.0.
       - name: Select Xcode 27.1
-        if: inputs.xcode == '27.1'
+        if: inputs.xcode != '26.6'
         run: sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
 
-      # Otherwise pin the toolchain rather than take the image's default:
-      # build 1.2.1 (17) was archived with whatever macos-26 defaulted to
-      # that day (26.6) while launch safety ran 26.2. A pin changes only
-      # when someone changes it here.
+      # The fallback, on macos-26.
       - name: Select Xcode 26.6
-        if: inputs.xcode != '27.1'
+        if: inputs.xcode == '26.6'
         run: sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
 
       - name: Xcode version
@@ -328,8 +331,8 @@ jobs:
       # WorldQuest's run #5 was refused with "This app was built with the iOS
       # 18.5 SDK. All iOS and iPadOS apps must be built with the iOS 26 SDK or
       # later." That rejection arrives after the archive is paid for, so the
-      # runner image is pinned above (macos-26) and this asserts what it gave
-      # us rather than assuming.
+      # runner image is pinned above (xcode-27; macos-26 for the 26.6
+      # fallback) and this asserts what it gave us rather than assuming.
       - name: Show the iOS SDK this runner will build against
         run: xcodebuild -showsdks | grep -i "iOS" || true
 

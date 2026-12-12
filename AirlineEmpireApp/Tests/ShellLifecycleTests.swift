@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import AirlineEmpireCore
 @testable import AirlineEmpire
 
@@ -57,6 +58,27 @@ final class ShellLifecycleTests: XCTestCase {
         XCTAssertEqual(rejection, GameController.noGameRejection)
         XCTAssertNil(controller.lastRejection,
                      "No game means no alert and no sound on the menu")
+    }
+
+    // SHELL-07: on iOS 18 an iPad keeps one container at every width, so a
+    // Split View resize cannot rebuild the Airline, Finance and World tabs.
+    // Every iPhone keeps its tab bar (iPhone Duo folds); only an iOS 17 iPad
+    // still lets the size class choose.
+    @MainActor
+    func testOnlyAnIOS17IPadLetsTheSizeClassChooseTheShell() {
+        let classes: [UserInterfaceSizeClass?] = [.compact, .regular, nil]
+        for sizeClass in classes {
+            XCTAssertEqual(GameShell.container(isPhone: false, sizeClass: sizeClass,
+                                               adaptableTabsAvailable: true), .adaptableTabs)
+            XCTAssertEqual(GameShell.container(isPhone: true, sizeClass: sizeClass,
+                                               adaptableTabsAvailable: true), .tabBar)
+            XCTAssertEqual(GameShell.container(isPhone: true, sizeClass: sizeClass,
+                                               adaptableTabsAvailable: false), .tabBar)
+        }
+        XCTAssertEqual(GameShell.container(isPhone: false, sizeClass: .regular,
+                                           adaptableTabsAvailable: false), .splitView)
+        XCTAssertEqual(GameShell.container(isPhone: false, sizeClass: .compact,
+                                           adaptableTabsAvailable: false), .tabBar)
     }
 
     // SHELL-02: Pro bought while paused must reach the derived models at once.

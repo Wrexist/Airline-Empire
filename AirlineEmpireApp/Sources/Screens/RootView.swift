@@ -224,46 +224,74 @@ struct GameShell: View {
         }
     }
 
+    /// The container that holds the four tabs.
+    ///
+    /// iPad gets a sidebar rather than a phone tab bar
+    /// (docs/UI_ARCHITECTURE.md §2 — the adaptive shell that was specified and
+    /// never built, UI-013). How it gets one is the whole question, because
+    /// swapping the container rebuilds every tab, and with it the navigation
+    /// paths, open sheets and scroll positions inside them.
+    enum ShellContainer: Equatable {
+        /// A tab bar. Every iPhone, even at regular width: an iPhone changes
+        /// width class mid-session — a Pro Max turning to landscape for the
+        /// hub, and iPhone Duo on every fold, where Apple's own test is that
+        /// context survives the fold. The tab bar is what the iOS 27.1 SDK
+        /// lays out natively on the Duo's inner display (docs/IPHONE_DUO.md).
+        /// Also an iOS 17 iPad at compact width.
+        case tabBar
+        /// An iOS 17 iPad at regular width: sidebar and detail. Split View
+        /// resizing across the size-class line still swaps this for the tab
+        /// bar there and rebuilds the other tabs; the map keeps its place
+        /// because what it remembers lives in `mapMemory`, up here.
+        case splitView
+        /// An iPad on iOS 18 or later: one `TabView` in the sidebar-adaptable
+        /// style, a tab bar or a sidebar as the window allows, and the same
+        /// view either way — so a Split View resize changes how the tabs are
+        /// shown and rebuilds none of them (SHELL-07).
+        case adaptableTabs
+    }
+
+    /// A pure function of its inputs so the rule can be tested without a
+    /// device of each kind: the size class may only choose the container
+    /// where the system has no single container that adapts.
+    static func container(isPhone: Bool, sizeClass: UserInterfaceSizeClass?,
+                          adaptableTabsAvailable: Bool) -> ShellContainer {
+        if isPhone { return .tabBar }
+        if adaptableTabsAvailable { return .adaptableTabs }
+        return sizeClass == .regular ? .splitView : .tabBar
+    }
+
+    private static var adaptableTabsAvailable: Bool {
+        if #available(iOS 18.0, *) { return true }
+        return false
+    }
+
     var body: some View {
         Group {
-            // iPad gets a sidebar rather than a phone tab bar
-            // (docs/UI_ARCHITECTURE.md §2 — the adaptive shell that was
-            // specified and never built, UI-013).
-            //
-            // Not an iPhone, even when it reports regular width. Swapping
-            // the container rebuilds every tab, and with it the map's
-            // camera, selection, navigation path and half-drawn route — an
-            // iPhone changes width class mid-session: a Pro Max turning to
-            // landscape for the hub, and iPhone Duo on every fold, where
-            // Apple's own test is that context survives the fold. The tab
-            // bar is what the iOS 27.1 SDK lays out natively on the Duo's
-            // inner display (docs/IPHONE_DUO.md).
-            //
-            // An iPad still swaps containers when Split View resizes across
-            // the size-class line. The other tabs rebuild; the map does not
-            // lose its place, because what it remembers lives in `mapMemory`
-            // up here rather than in the screen being rebuilt.
-            if sizeClass == .regular && !AEOrientation.isPhone {
+            switch Self.container(isPhone: AEOrientation.isPhone, sizeClass: sizeClass,
+                                  adaptableTabsAvailable: Self.adaptableTabsAvailable) {
+            case .adaptableTabs:
+                if #available(iOS 18.0, *) {
+                    adaptableTabShell
+                } else {
+                    // Unreachable: `container` answers `.adaptableTabs` only
+                    // on iOS 18. The compiler needs a branch for iOS 17.
+                    tabBarShell
+                }
+            case .splitView:
                 NavigationSplitView {
                     List(selection: sidebarSelection) {
                         ForEach(Tab.allCases, id: \.self) { tab in
                             Label(tab.title, systemImage: tab.icon).tag(tab)
                         }
                     }
-                    .navigationTitle(controller.snapshot?.playerAirline?.name ?? "Airline Empire")
+                    .navigationTitle(airlineName)
                     .listStyle(.sidebar)
                 } detail: {
                     screen(for: selection)
                 }
-            } else {
-                TabView(selection: $selection) {
-                    ForEach(Tab.allCases, id: \.self) { tab in
-                        screen(for: tab)
-                            .tabItem { Label(tab.title, systemImage: tab.icon) }
-                            .tag(tab)
-                    }
-                }
-                .tint(AETheme.accent)
+            case .tabBar:
+                tabBarShell
             }
         }
         .onChange(of: controller.mapRouteRequest) { _, request in
@@ -361,6 +389,48 @@ struct GameShell: View {
         case .finance: FinanceView()
         case .world: OperationsView()
         }
+    }
+
+    /// The phone shell: four tabs in a tab bar.
+    private var tabBarShell: some View {
+        TabView(selection: $selection) {
+            ForEach(Tab.allCases, id: \.self) { tab in
+                screen(for: tab)
+                    .tabItem { Label(tab.title, systemImage: tab.icon) }
+                    .tag(tab)
+            }
+        }
+        .tint(AETheme.accent)
+    }
+
+    /// The iPad shell from iOS 18 (SHELL-07). `SwiftUI.Tab` spelled out:
+    /// this view's own `Tab` enum is the selection value.
+    ///
+    /// The airline's name heads the sidebar, where the split view's sidebar
+    /// title used to carry it. The system shows the header only while the
+    /// sidebar is out; in the top tab bar there is no room for it.
+    @available(iOS 18.0, *)
+    private var adaptableTabShell: some View {
+        TabView(selection: $selection) {
+            ForEach(Tab.allCases, id: \.self) { tab in
+                SwiftUI.Tab(tab.title, systemImage: tab.icon, value: tab) {
+                    screen(for: tab)
+                }
+            }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+        .tabViewSidebarHeader {
+            Text(airlineName)
+                .font(.title2.weight(.bold))
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .tint(AETheme.accent)
+    }
+
+    private var airlineName: String {
+        controller.snapshot?.playerAirline?.name ?? "Airline Empire"
     }
 
     @MainActor static var didAutoOpenHub = false

@@ -172,30 +172,7 @@ struct MapScreen: View {
                         top: topChromeHeight,
                         bottom: bottomChromeHeight + geometry.safeAreaInsets.bottom),
                               initial: true) { _, viewport in
-                        guard topChromeHeight > 0, bottomChromeHeight > 0 else { return }
-                        let resized = camera.viewport.size != viewport.size
-                        camera.viewport = viewport
-                        if !hasFramedHome {
-                            hasFramedHome = true
-                            camera.frameNetwork(model, animated: false)
-                        } else if camera.isNetworkFramed, !overlayPickerOpen,
-                                  resized || (!hasLiveSelection(model)
-                                              && !camera.networkFits(model)) {
-                            // A framed network re-fits when the canvas itself
-                            // changes size — a rotation, a split view — and
-                            // otherwise only when chrome has actually covered
-                            // one of its airports, and then as a glide. It used
-                            // to re-fit, instantly, on every change of chrome:
-                            // the layer list opening, a banner, the briefing
-                            // growing a line, a card replacing it — the map
-                            // jumped under each. A size change is still
-                            // followed by chrome settling to the new width,
-                            // which this second test absorbs.
-                            camera.frameNetwork(model, animated: !reduceMotion)
-                        }
-                        // A card that has just risen over the selection moves
-                        // the camera the least distance that shows it again.
-                        revealSelection(selection, in: model)
+                        apply(viewport, model: model)
                     }
                     // The camera cannot read the environment itself, so the
                     // screen tells it. `initial: true` because the setting is
@@ -217,6 +194,25 @@ struct MapScreen: View {
                 } else {
                     LoadingState(message: "Drawing the world")
                 }
+            }
+            // A second observer of the same geometry. With the iPad's
+            // sidebar-adaptable tab view on iOS 27, rotating from landscape
+            // back to portrait left the camera on the landscape viewport
+            // (usable 1320 x 515 on a portrait 13-inch iPad): the change
+            // above never arrived, nothing re-fit, and 3 of 13 airports sat
+            // off screen (MapCameraUITests iPad rotation, PR #59; the old
+            // split-view shell passed the same test on the same toolchain).
+            // `onGeometryChange` is driven by layout itself, so the new size
+            // reaches the camera however the container re-hosts this tab.
+            .onGeometryChange(for: MapViewport.self) { proxy in
+                MapViewport(
+                    size: CGSize(width: proxy.size.width,
+                                 height: proxy.size.height + proxy.safeAreaInsets.bottom),
+                    top: topChromeHeight,
+                    bottom: bottomChromeHeight + proxy.safeAreaInsets.bottom)
+            } action: { viewport in
+                guard let model = controller.mapModel else { return }
+                apply(viewport, model: model)
             }
             // The bar is hidden — the world is the screen — but the title is
             // still what the accessibility tree and the iPad sidebar call
@@ -268,6 +264,37 @@ struct MapScreen: View {
             .navigationDestination(for: RouteID.self) { RouteDetailView(routeID: $0) }
             .navigationDestination(for: AircraftID.self) { AircraftDetailView(aircraftID: $0) }
         }
+    }
+
+    /// Hands the camera the clear map region, re-fitting a framed network
+    /// when the canvas changes size. Called from two observers of the same
+    /// geometry (see `body`); it is idempotent, so a value seen twice does
+    /// nothing the second time.
+    private func apply(_ viewport: MapViewport, model: MapModel) {
+        guard topChromeHeight > 0, bottomChromeHeight > 0 else { return }
+        let resized = camera.viewport.size != viewport.size
+        camera.viewport = viewport
+        if !hasFramedHome {
+            hasFramedHome = true
+            camera.frameNetwork(model, animated: false)
+        } else if camera.isNetworkFramed, !overlayPickerOpen,
+                  resized || (!hasLiveSelection(model)
+                              && !camera.networkFits(model)) {
+            // A framed network re-fits when the canvas itself
+            // changes size — a rotation, a split view — and
+            // otherwise only when chrome has actually covered
+            // one of its airports, and then as a glide. It used
+            // to re-fit, instantly, on every change of chrome:
+            // the layer list opening, a banner, the briefing
+            // growing a line, a card replacing it — the map
+            // jumped under each. A size change is still
+            // followed by chrome settling to the new width,
+            // which this second test absorbs.
+            camera.frameNetwork(model, animated: !reduceMotion)
+        }
+        // A card that has just risen over the selection moves
+        // the camera the least distance that shows it again.
+        revealSelection(selection, in: model)
     }
 
     // MARK: - The canvas

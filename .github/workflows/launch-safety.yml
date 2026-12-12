@@ -5,6 +5,12 @@ on:
       candidate_sha:
         type: string
         required: true
+      # ios-testflight.yml passes its own `xcode` input, so StoreKit is
+      # tested on the toolchain the archive uses. Empty means 27.1; '26.6' is
+      # the way back to macos-26 if the xcode-27 preview image fails us.
+      xcode:
+        type: string
+        default: ''
   pull_request:
     branches: [main]
   push:
@@ -37,18 +43,26 @@ jobs:
       - name: Release source checks
         run: python3 scripts/check-release-readiness.py
   app:
-    runs-on: macos-26
-    # iOS 26.4's StoreKit test service returned SKInternalErrorDomain 3
-    # before loading any product (run 34164974444). Keep this test lane on
-    # the installed 26.2 simulator *runtime* (picked below). The *toolchain*
-    # is the one ios-testflight.yml archives with ("Select Xcode 26.6"), so
-    # StoreKit purchases are tested on what ships; change both together.
+    # The *toolchain* is the one ios-testflight.yml archives with ("Select
+    # Xcode 27.1", on the xcode-27 image), so StoreKit purchases are tested
+    # on what ships; change both together.
+    #
+    # The *runtime*: iOS 26.4's StoreKit test service returned
+    # SKInternalErrorDomain 3 before loading any product (run 34164974444),
+    # so this lane sat on the 26.2 runtime. That was a fault of 26.4
+    # (developer.apple.com/forums/thread/826364), and audit CI-09 asked for
+    # StoreKit to be re-tested on a newer one. 27.1 is it: the runtime the
+    # Duo lane proved the xcode-27 image carries, where 26.2 is not promised.
+    # If 27.1 returns the same error, `xcode: 26.6` runs this lane as before
+    # (macos-26, Xcode 26.6, the 26.2 runtime).
+    runs-on: ${{ inputs.xcode == '26.6' && 'macos-26' || 'xcode-27' }}
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DEVELOPER_DIR: ${{ inputs.xcode == '26.6' && '/Applications/Xcode_26.6.app/Contents/Developer' || '/Applications/Xcode_27.1.app/Contents/Developer' }}
+      SIM_RUNTIME: ${{ inputs.xcode == '26.6' && '26.2' || '27.1' }}
     # 40 left no headroom once the 1.1 Hub View landed: its Release build
     # step went from ~6 to ~10 minutes and the job finished at 39m14s, then
     # timed out on an identical commit (run 37534434608).
-    timeout-minutes: 55
+    timeout-minutes: 75
     steps:
       # First, before anything that shells out through xcrun: when the image
       # drops this Xcode, say so instead of failing on "path not found".
@@ -73,8 +87,9 @@ jobs:
         run: |
           xcodebuild -version
           xcrun simctl list runtimes
-          DEVICE=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; print(next(d["udid"] for r,ds in json.load(sys.stdin)["devices"].items() if r.endswith("iOS-26-2") for d in ds if d.get("isAvailable") and d["name"].startswith("iPhone")))')
-          echo "id=$DEVICE" >> "$GITHUB_OUTPUT"
+          # A named phone rather than the first one listed, so the device
+          # does not change with the image's list; created if missing.
+          python3 scripts/ci/pick-simulator.py --runtime "$SIM_RUNTIME" --name 'iPhone 17 Pro' --fallback '^iPhone [0-9]+ Pro$'
       - name: App save safety and real StoreKit tests
         working-directory: AirlineEmpireApp
         run: |

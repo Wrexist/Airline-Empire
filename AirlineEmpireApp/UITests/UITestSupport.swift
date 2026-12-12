@@ -1115,8 +1115,19 @@ class AEUITestCase: XCTestCase {
         _ = dismissSimulatorSetupBanner()
         // SwiftUI replaces accessibility nodes as the world and milestone
         // overlays update. Resolve the visible control for each interaction.
+        // Wait for the control rather than reading it once. Right after a
+        // seven-morning advance the clock can still be finishing it, and the
+        // control is not tappable for that moment. On the slower Xcode 27.1
+        // runner the single read landed inside that window and the journey
+        // stopped a day into February (HorizonArrivalUITests, PR #59).
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { [weak self] _, _ in
+            guard let self else { return false }
+            self.dismissOptionalFreeOffer()
+            let candidate = self.labelledButton(label)
+            return candidate.exists && candidate.isEnabled && candidate.isHittable
+        }, object: nil)
         let button = labelledButton(label)
-        guard button.exists, button.isEnabled, button.isHittable,
+        guard XCTWaiter.wait(for: [ready], timeout: 15) == .completed,
               waitUntilStill(button) else {
             checkpoint("TIME-control-not-ready")
             return false
@@ -1319,22 +1330,42 @@ class AEUITestCase: XCTestCase {
     /// a static text), so the ladder now walks tab bar → button → cell →
     /// bare static text, and callers poll rather than binding to whichever
     /// rung happened to be empty at first evaluation.
+    ///
+    /// From iOS 18 the iPad shell is one sidebar-adaptable `TabView`
+    /// (SHELL-07). Its floating tab bar at the top is not a `tabBars`
+    /// element: the tabs are a group of plain buttons named by their title,
+    /// which the second rung finds; with the sidebar out they are the cells
+    /// of the third rung, as before. `openTab` reads `isSelected` from
+    /// whichever it got.
     func tabButton(_ title: String) -> XCUIElement? {
         // While a tab switch animates, the bar can report the same button
         // twice. An unqualified query then fails "multiple matching
         // elements" (PR #60), and `firstMatch` can pick the copy that is not
         // hittable, so the tab never "settles" (PR #61). Prefer the copy a
         // finger could actually reach.
+        //
+        // Each query here is a full snapshot of the app, and `waitForTab`
+        // polls this ladder twice a second. On iOS 27 a snapshot late in a
+        // journey takes seconds, so the old `count > 1` pre-check (one
+        // snapshot) plus `allElementsBoundByIndex` (one per copy) on every
+        // poll ran XCTest into "Timed out while evaluating UI query" across
+        // the campaign, arrival, map home and store shards (PR #59). The
+        // common case now costs one snapshot: the first bar match, returned
+        // when it is hittable. Only a non-hittable first copy pays for the
+        // full list.
         let barMatches = app.tabBars.buttons.matching(NSPredicate(
             format: "label == %@ OR identifier == %@", title, title))
-        if barMatches.count > 1,
-           let reachable = barMatches.allElementsBoundByIndex.first(where: {
-               $0.exists && $0.isHittable
-           }) {
-            return reachable
+        let firstBar = barMatches.firstMatch
+        if firstBar.exists {
+            if firstBar.isHittable { return firstBar }
+            if let reachable = barMatches.allElementsBoundByIndex.first(where: {
+                $0.exists && $0.isHittable
+            }) {
+                return reachable
+            }
+            return firstBar
         }
         let candidates = [
-            barMatches.firstMatch,
             app.buttons[title].firstMatch,
             app.cells.containing(.staticText, identifier: title).firstMatch,
             app.staticTexts[title].firstMatch,
