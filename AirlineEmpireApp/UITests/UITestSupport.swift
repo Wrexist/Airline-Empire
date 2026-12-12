@@ -1343,16 +1343,29 @@ class AEUITestCase: XCTestCase {
         // elements" (PR #60), and `firstMatch` can pick the copy that is not
         // hittable, so the tab never "settles" (PR #61). Prefer the copy a
         // finger could actually reach.
+        //
+        // Each query here is a full snapshot of the app, and `waitForTab`
+        // polls this ladder twice a second. On iOS 27 a snapshot late in a
+        // journey takes seconds, so the old `count > 1` pre-check (one
+        // snapshot) plus `allElementsBoundByIndex` (one per copy) on every
+        // poll ran XCTest into "Timed out while evaluating UI query" across
+        // the campaign, arrival, map home and store shards (PR #59). The
+        // common case now costs one snapshot: the first bar match, returned
+        // when it is hittable. Only a non-hittable first copy pays for the
+        // full list.
         let barMatches = app.tabBars.buttons.matching(NSPredicate(
             format: "label == %@ OR identifier == %@", title, title))
-        if barMatches.count > 1,
-           let reachable = barMatches.allElementsBoundByIndex.first(where: {
-               $0.exists && $0.isHittable
-           }) {
-            return reachable
+        let firstBar = barMatches.firstMatch
+        if firstBar.exists {
+            if firstBar.isHittable { return firstBar }
+            if let reachable = barMatches.allElementsBoundByIndex.first(where: {
+                $0.exists && $0.isHittable
+            }) {
+                return reachable
+            }
+            return firstBar
         }
         let candidates = [
-            barMatches.firstMatch,
             app.buttons[title].firstMatch,
             app.cells.containing(.staticText, identifier: title).firstMatch,
             app.staticTexts[title].firstMatch,
