@@ -199,8 +199,10 @@ final class EconomyJourneyUITests: AEUITestCase {
         checkpoint("12-finance-first-statement")
 
         // ── The month, from the route's side ───────────────────────────────
-        openTab("Airline")
-        app.buttons["Routes"].tap()
+        // Through the helper that pops whatever is pushed and waits for the
+        // section control. A bare tap right after the tab switch found no
+        // "Routes" button yet on the slower Xcode 27.1 runner (PR #59).
+        guard openAirlineSection("Routes") else { return }
         let routeRow = app.descendants(matching: .any)
             .matching(identifier: "ae-route-row").firstMatch
         if routeRow.waitForExistence(timeout: 5) {
