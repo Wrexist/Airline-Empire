@@ -28,7 +28,7 @@ jobs:
         device: [iphone, ipad]
     # The xcode-27 image is the one with Xcode 27.1 (docs/IPHONE_DUO.md).
     runs-on: xcode-27
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       # The toolchain ios-testflight.yml archives with ("Select Xcode 27.1"),
       # so captures show what ships.

@@ -62,7 +62,7 @@ jobs:
     # 40 left no headroom once the 1.1 Hub View landed: its Release build
     # step went from ~6 to ~10 minutes and the job finished at 39m14s, then
     # timed out on an identical commit (run 37534434608).
-    timeout-minutes: 55
+    timeout-minutes: 75
     steps:
       # First, before anything that shells out through xcrun: when the image
       # drops this Xcode, say so instead of failing on "path not found".
