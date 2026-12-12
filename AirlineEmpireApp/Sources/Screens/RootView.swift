@@ -257,7 +257,8 @@ struct GameShell: View {
     static func container(isPhone: Bool, sizeClass: UserInterfaceSizeClass?,
                           adaptableTabsAvailable: Bool) -> ShellContainer {
         if isPhone { return .tabBar }
-        if adaptableTabsAvailable { return .adaptableTabs }
+        // PROBE: old shell on the 27.1 toolchain
+        _ = adaptableTabsAvailable
         return sizeClass == .regular ? .splitView : .tabBar
     }
 
