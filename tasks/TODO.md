@@ -8,7 +8,7 @@
 - [x] iOS 27 fixes on main (PR #65); Xcode 27.1 release toolchain and the iPad sidebar-adaptable tab view (PR #59, full validation green).
 - [ ] Hub view review flake: PR #66 (Simulator skips bloom, gets the device render cap).
 - [ ] iPhone Duo store screenshots (required April 2027): outer set from `store-screenshots.yml` with `duo: true`; inner set and upload type still open (`docs/IPHONE_DUO.md` step 4).
-- [ ] Next content: hub Step 4, the 18 listed models with no file (Blender Python, `scripts/hub-models/procedural/`).
+- [ ] Hub Step 5: SSAO. (Step 4 is done in practice: 64 of the 65 manifest models are in `Resources/HubModels`; the terminal hall stays procedural by decision, `docs/HUB_HANDOFF.md`.)
 
 ## Whole-game audit and fixes - 6 December 2026
 
@@ -28,7 +28,7 @@ The complete, ranked list of what to fix and build is [GAME_AUDIT_2026-10-18.md]
 - [x] Do-first (audit §0) code items: `ubuntu-24.04` pin, zero-rotation assignment guard, administration fix — PR #53.
 - [ ] Owner: physical-device acceptance session (purchases, restore, grace, offline relaunch, hub performance) and the RevenueCat dashboard check.
 - [x] Audit §2–§6 fixes (all P2 and most P3) — PR #53. Not done: rival estimator TD-035/036 (needs its own measured balance phase).
-- [x] Wave 2 features: long-haul multi-day rotations + dedicated pier (Phase D) and transfer centre + connecting passengers (Phase E), save v18 — PR #60, shipped in 1.3. Offline catch-up (AE-050), hub moments, TD-027 and TD-034 were already done. Still open: the 18 missing hub models (hub Step 4).
+- [x] Wave 2 features: long-haul multi-day rotations + dedicated pier (Phase D) and transfer centre + connecting passengers (Phase E), save v18 — PR #60, shipped in 1.3. Offline catch-up (AE-050), hub moments, TD-027 and TD-034 were already done. The hub models were done too.
 - [x] iPhone Duo: app compiles with Xcode 27.1 / iOS 27.1 SDK; hub and shell survive folds; Duo CI lane green on the Duo simulator (iOS 27.1) — PR #52.
 - [x] Release toolchain moved to Xcode 27.1 on `xcode-27` (branch `claude/xcode-27-ipad-shell`): `ios-testflight.yml` defaults to 27.1 and always runs the Duo lane; CI phone and iPad jobs, launch safety, store screenshots, launch clips, map camera and release performance build with 27.1 on the iOS 27.1 runtime. Hub review stays on Xcode 26.2. `xcode: 26.6` is the fallback on `macos-26`.
 - [x] SHELL-07 (same branch): iPad on iOS 18+ uses one sidebar-adaptable `TabView`, airline name in the sidebar header; iPhone, Duo and iOS 17 unchanged.
@@ -53,7 +53,7 @@ PR #42 (`feature/hub-view-3d`). Handoff, gap list and the step-by-step plan: [HU
 - [x] Step 1: composition (cameras, tighter apron, doll's-house walls, callout placement) — PRs #43–#48.
 - [x] Step 2: density (vehicles, queues, kiosks, FIDS, heatmap, route line, curved roads) — PRs #43–#48.
 - [x] Step 3: procedural glass and night palette — PRs #43–#48.
-- [ ] Step 4: authored USDZ models in model-list priority order, built as Blender Python scripts (`scripts/hub-models/procedural/`, no Meshy — owner's choice 11 Oct). 18 listed models still have no file and no slot (audit 18 Oct §7).
+- [x] Step 4: authored USDZ models (Blender Python, `scripts/hub-models/procedural/`): 64 of 65 manifest models shipped; the terminal hall stays procedural by decision.
 - [ ] Step 5: SSAO post-process (bloom is in, `HubPostProcess`).
 - [ ] Step 6: physical-device performance pass.
 - [ ] Step 7: owner approves the comparison sheet; enable for 1.1.
