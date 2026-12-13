@@ -29,8 +29,9 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 40
     env:
-      # Stays on 26.2 while the other lanes moved to 26.6 (the release
-      # toolchain). Under 26.6 with the pinned 26.2 runtime the iPad capture
+      # Stays on 26.2, on macos-26, while the other lanes moved to 26.6 and
+      # then to 27.1 on xcode-27 (the release toolchain). Under 26.6 with the
+      # pinned 26.2 runtime the iPad capture
       # lost its simulated GPU twice in a row (SimMetalHost aborted on
       # "excessive GPU errors" and took the app with it, PR #57); the
       # RealityKit hub is the only lane that drives Metal this hard.

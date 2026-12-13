@@ -110,8 +110,11 @@ runner, serially.
   credentials and belongs to `ios-testflight.yml`.
 - **No archive in CI.** `build-for-testing` plus `test-without-building`.
   Archives are release work.
-- **Runner images are pinned**, never `-latest`. `macos-26` is declared in
-  `.github/actionlint.yaml` because actionlint's label table predates it.
+- **Runner images are pinned**, never `-latest`. The release toolchain is
+  Xcode 27.1 on `xcode-27` (selected by path; the image defaults to 27.0);
+  `macos-26` carries the Xcode 26.6 fallback and the hub review's 26.2. Both
+  labels are declared in `.github/actionlint.yaml` because actionlint's label
+  table predates them.
 
 ## Validating a change
 

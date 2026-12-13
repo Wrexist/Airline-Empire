@@ -96,12 +96,33 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_archive_ships_the_toolchain_the_phone_journeys_ran_on(self):
         # iPhone Duo needs the 27.1 SDK; a release that archives with it must
         # have validated with it (docs/IPHONE_DUO.md).
-        jobs = workflow("ios-testflight")["jobs"]
+        # 27.1 is the default; 26.6 is the only way back, and it must move
+        # validation, StoreKit and the archive together.
+        release = workflow("ios-testflight")
+        self.assertEqual(release["on"]["workflow_dispatch"]["inputs"]["xcode"]["default"], "27.1")
+        jobs = release["jobs"]
         self.assertEqual(jobs["full-validation"]["with"]["xcode"], "${{ inputs.xcode }}")
-        self.assertIn("inputs.xcode == '27.1'", jobs["full-validation"]["with"]["duo"])
-        self.assertIn("inputs.xcode == '27.1'", jobs["archive"]["runs-on"])
-        self.assertIn("inputs.xcode == '27.1'", workflow("ci")["jobs"]["app"]["runs-on"])
-        self.assertIn("inputs.duo", workflow("ci")["jobs"]["app-duo"]["if"])
+        self.assertEqual(jobs["launch-validation"]["with"]["xcode"], "${{ inputs.xcode }}")
+        self.assertIn("inputs.xcode != '26.6'", jobs["full-validation"]["with"]["duo"])
+        fallback = "inputs.xcode == '26.6' && 'macos-26' || 'xcode-27'"
+        self.assertIn(fallback, jobs["archive"]["runs-on"])
+        ci = workflow("ci")["jobs"]
+        self.assertIn(fallback, ci["app"]["runs-on"])
+        self.assertIn(fallback, ci["app-ipad"]["runs-on"])
+        self.assertIn(fallback, workflow("launch-safety")["jobs"]["app"]["runs-on"])
+        self.assertIn("inputs.duo", ci["app-duo"]["if"])
+
+    def test_only_the_hub_review_stays_off_the_release_toolchain(self):
+        # Every pinned simulator lane builds with what ships; the hub review
+        # alone keeps Xcode 26.2 (its simulated GPU aborts under 26.6).
+        for name in ("store-screenshots", "launch-clips", "map-camera-review",
+                     "release-performance-review"):
+            for job in workflow(name)["jobs"].values():
+                self.assertEqual(job["runs-on"], "xcode-27", name)
+                self.assertIn("Xcode_27.1.app", job["env"]["DEVELOPER_DIR"], name)
+        hub = workflow("hub-view-review")["jobs"]["capture"]
+        self.assertEqual(hub["runs-on"], "macos-26")
+        self.assertIn("Xcode_26.2.app", hub["env"]["DEVELOPER_DIR"])
 
 
 if __name__ == "__main__":

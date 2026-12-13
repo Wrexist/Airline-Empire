@@ -1,7 +1,10 @@
 # actionlint validates `runs-on` against a table of labels baked into the
-# release, and 1.7.7's table predates macos-26. The label is real — every CI
-# run since 112 has used it — so it is declared here rather than the runner
-# being downgraded to satisfy a linter.
+# release, and 1.7.7's table predates macos-26 and the xcode-27 preview image
+# (the release toolchain, Xcode 27.1). Both labels are real — every CI run
+# since 112 has used macos-26, and the iPhone Duo lane ran on xcode-27 — so
+# they are declared here rather than the runner being downgraded to satisfy a
+# linter.
 self-hosted-runner:
   labels:
     - macos-26
+    - xcode-27

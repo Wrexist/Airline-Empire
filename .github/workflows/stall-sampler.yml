@@ -53,52 +53,13 @@ jobs:
             -configuration Debug -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO build-for-testing
 
-      # The same newest-iPhone pick as the CI shards (ci.yml), inline so
-      # this workflow needs nothing that is not on main.
-      - name: Pick a simulator
+      - name: Pick and boot a simulator
         id: sim
-        env:
-          REQUESTED_RUNTIME: latest
         run: |
           set -euo pipefail
-          DEVICE=$(xcrun simctl list devices available --json \
-            | python3 -c "
-          import json, os, re, sys
-          data = json.load(sys.stdin)['devices']
-          requested = os.environ.get('REQUESTED_RUNTIME', 'latest')
-          wanted = None if requested == 'latest' else tuple(int(part) for part in requested.split('.'))
-          best = None
-          for runtime, devices in data.items():
-              if 'iOS' not in runtime:
-                  continue
-              version = tuple(int(part) for part in re.findall(r'[0-9]+', runtime))
-              if wanted is not None and version != wanted:
-                  continue
-              for device in devices:
-                  if not device.get('isAvailable'):
-                      continue
-                  name = device['name']
-                  if name.startswith('iPhone'):
-                      # Preserve xcodebuild's newest-runtime selection while
-                      # using an unambiguous UDID. JSON enumeration order is
-                      # not a runtime preference. Keep the existing phone order.
-                      score = (version, 0 if 'Pro' in name or 'Max' in name else 1, name)
-                      if best is None or score > best[0]:
-                          best = (score, device['udid'], runtime, name)
-          if best:
-              print(f'Selected {best[3]} on {best[2]}', file=sys.stderr)
-          print(best[1] if best else '')
-          ")
-          if [ -z "$DEVICE" ]; then
-            echo 'No available iOS simulator on this runner.' >&2
-            xcrun simctl list devices available >&2
-            exit 1
-          fi
-          echo "Using simulator: $DEVICE"
-          echo "id=$DEVICE" >> "$GITHUB_OUTPUT"
-          # Finish the first simulator boot before XCTest measures an app launch.
-          # A device ID also avoids ambiguous names across installed runtimes.
-          xcrun simctl bootstatus "$DEVICE" -b
+          RUNTIME=$([ '${{ inputs.xcode }}' = '26.6' ] && echo 26.2 || echo 27.1)
+          # Writes id=<udid> to $GITHUB_OUTPUT and boots the device.
+          python3 scripts/ci/pick-simulator.py --runtime "$RUNTIME" --name 'iPhone 17 Pro' --fallback '^iPhone [0-9]+ Pro$'
 
       - name: Run the journeys while sampling the app
         working-directory: AirlineEmpireApp

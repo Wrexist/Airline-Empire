@@ -29,6 +29,10 @@ So the one change that makes the game "for iPhone Duo" is building with
 Xcode 27.1. GitHub's `xcode-27` runner image has it
 (`/Applications/Xcode_27.1.app`, a preview image).
 
+**Since 7 December 2026 Xcode 27.1 is the release toolchain** (DECISIONS.md
+D-018: with the next release, never in the same one as Phase D + E). See
+"The 27.1 release toolchain" below.
+
 ## What changed in this branch
 
 1. `HubScreen` no longer reads `UIScreen.main.bounds`. The hub inspector now
@@ -57,6 +61,30 @@ Xcode 27.1. GitHub's `xcode-27` runner image has it
 8. `ios-testflight.yml` takes `xcode: 27.1`: full validation, the Duo lane
    and the archive all use Xcode 27.1.
 
+## The 27.1 release toolchain (branch `claude/xcode-27-ipad-shell`)
+
+- `ios-testflight.yml`: `xcode` defaults to `27.1`. Full validation, launch
+  safety, the Duo lane and the archive all run with Xcode 27.1 on `xcode-27`.
+  `26.6` is the fallback: `macos-26`, Xcode 26.6, no Duo lane, launch safety
+  back on the 26.2 runtime.
+- `ci.yml`: the phone and iPad jobs default to 27.1 (`xcode: 26.6` for the
+  fallback); the Duo lane is still opt-in (`duo`) and always 27.1.
+- `launch-safety.yml`, `store-screenshots.yml`, `launch-clips.yml`,
+  `map-camera-review.yml`, `release-performance-review.yml`: Xcode 27.1 on
+  `xcode-27`.
+- `hub-view-review.yml` stays on Xcode 26.2 and `macos-26`: its simulated GPU
+  aborted under 26.6 (PR #57).
+- Simulator runtimes: every lane that pinned 26.2 now pins **iOS 27.1**, the
+  runtime the Duo lane proved the image carries (26.2 is not promised on the
+  preview image). 26.2 was a way around faults of 26.4 (StoreKit
+  `SKInternalErrorDomain 3`) and 26.5 (iPad Core Audio RPC abort at launch);
+  if either returns on 27.1, the 26.6 fallback restores the old pairing.
+  `scripts/ci/pick-simulator.py` finds the device on the pinned runtime or
+  creates it, as the Duo lane already had to.
+- iPad: from iOS 18 the shell is one sidebar-adaptable `TabView` (SHELL-07),
+  so Split View resizes no longer rebuild the tabs. iPhone, Duo included,
+  keeps its tab bar.
+
 ## Already fine (checked)
 
 - No `UIDevice.current.orientation`, no hard-coded screen heights, no
@@ -66,12 +94,13 @@ Xcode 27.1. GitHub's `xcode-27` runner image has it
 
 ## Still to do
 
-1. Dispatch `ci.yml` with `suite=compile xcode=27.1 duo=true`; fix anything
-   Xcode 27.1 rejects; read the `DUO-*` screenshots.
+1. Dispatch `ci.yml` with `suite=full ipad=true duo=true` (27.1 is the
+   default now) and `launch-safety.yml`; fix anything Xcode 27.1 or the 27.1
+   runtime rejects; read the `DUO-*` screenshots and the iPad shell frames.
 2. In Xcode 27.1's iPhone Duo simulator (Device Hub): fold and unfold with a
    sheet open, mid-route-creation and inside the hub. The game state must
    survive each transition.
-3. Ship the next version with `ios-testflight.yml xcode=27.1`.
+3. Ship the next version with `ios-testflight.yml` (27.1 is the default).
 4. App Store screenshots: outer 1398 × 2034, inner 2007 × 2853 (portrait).
    Optional now; **required from April 2027** for apps built with the 27.1
    SDK. Add both sizes to `scripts/store-art/showcase.cjs`.

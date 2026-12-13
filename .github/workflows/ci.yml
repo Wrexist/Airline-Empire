@@ -24,10 +24,11 @@ on:
       candidate_sha:
         type: string
         required: true
-      # '27.1' builds and tests the phone app with Xcode 27.1 on the
-      # `xcode-27` image — the iOS 27.1 SDK is what lets iPhone Duo run the
-      # app edge to edge instead of in a centred window (docs/IPHONE_DUO.md).
-      # Empty keeps the macos-26 image's default Xcode.
+      # The release toolchain is Xcode 27.1 on the `xcode-27` image — the
+      # iOS 27.1 SDK is what lets iPhone Duo run the app edge to edge instead
+      # of in a centred window (docs/IPHONE_DUO.md). Empty (or '27.1') builds
+      # and tests with it; '26.6' is the way back to macos-26 and Xcode 26.6
+      # if the preview image fails a release.
       xcode:
         type: string
         default: ''
@@ -80,16 +81,17 @@ on:
         default: latest
       xcode:
         description: >-
-          Toolchain for the phone app job. 27.1 runs it on the xcode-27 image
-          with the iOS 27.1 SDK, which iPhone Duo needs to run the app edge to
-          edge (docs/IPHONE_DUO.md); empty keeps the macos-26 default.
+          Toolchain for the phone and iPad app jobs. 27.1 (the release
+          toolchain) runs them on the xcode-27 image with the iOS 27.1 SDK,
+          which iPhone Duo needs to run the app edge to edge
+          (docs/IPHONE_DUO.md); 26.6 is the fallback on macos-26.
         type: choice
-        options: [default, '27.1']
-        default: default
+        options: ['27.1', '26.6']
+        default: '27.1'
       duo:
         description: >-
-          Also build with Xcode 27.1 and run the shell, map, hub and Duo
-          layout tests on an iPhone Duo simulator. A separate macOS job.
+          Also run the shell, map, hub and Duo layout tests on an iPhone Duo
+          simulator (always Xcode 27.1). A separate macOS job.
         type: boolean
         default: false
 
@@ -319,9 +321,11 @@ jobs:
   # The Core job's `-warnings-as-errors` covers only the release build of the
   # library, so the test target collected three warnings nobody saw (audit
   # CORE-01). The 6.0.3 leg builds the tests with warnings as errors and is a
-  # gate. The app compiles Core with Xcode 26.6's newer Swift, whose
+  # gate. The app compiles Core with Xcode's newer Swift, whose
   # concurrency diagnostics differ from 6.0.3's (CI-12); the 6.2 leg builds
-  # with that compiler. It reports without blocking until it has been green
+  # with Xcode 26.6's compiler. The release toolchain is now Xcode 27.1,
+  # whose Swift is newer again: move this leg to it once a matching
+  # `swift:` image exists. It reports without blocking until it has been green
   # on main once — then drop its `experimental` flag. The Core job's cache is
   # not used: different flags rebuild everything anyway.
   core-warnings:
@@ -680,11 +684,12 @@ jobs:
                  tests: ""}
               ]}') ;;
           esac
-          # Xcode 27.1 (the iPhone Duo toolchain) runs on the xcode-27 preview
-          # image, and its xcodebuild sat five minutes after the last test of
-          # run 39138961381 before exiting — nine green tests, cancelled by the
-          # 18-minute cap. Double the caps there until it settles.
-          if [ "${XCODE_INPUT:-}" = "27.1" ]; then
+          # Xcode 27.1 (the release and iPhone Duo toolchain) runs on the
+          # xcode-27 preview image, and its xcodebuild sat five minutes after
+          # the last test of run 39138961381 before exiting — nine green
+          # tests, cancelled by the 18-minute cap. Double the caps there until
+          # it settles; only the 26.6 fallback keeps the old ones.
+          if [ "${XCODE_INPUT:-}" != "26.6" ]; then
             MATRIX=$(echo "$MATRIX" | jq -c '.include |= map(.job = .job + .ui | .ui = .ui * 2)')
           fi
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
@@ -695,7 +700,7 @@ jobs:
     name: iOS app (xcodebuild) · ${{ matrix.name }}
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    runs-on: ${{ inputs.xcode == '27.1' && 'xcode-27' || 'macos-26' }}
+    runs-on: ${{ inputs.xcode == '26.6' && 'macos-26' || 'xcode-27' }}
     # One class to a runner, and **no simulator cloning anywhere**.
     #
     # Four measurements got it here. Run 123: XCUITest distributes by test
@@ -738,19 +743,18 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.candidate_sha || github.sha }}
 
-      # The xcode-27 image defaults to 27.0; the Duo's edge-to-edge layout
-      # needs the 27.1 SDK, so select it by path rather than trusting the
-      # default to move.
+      # Pin the toolchain rather than take the image's default: build
+      # 1.2.1 (17) was archived with whatever macos-26 defaulted to that day
+      # (26.6) while launch safety ran 26.2. A pin changes only when someone
+      # changes it here. The xcode-27 image defaults to 27.0; the Duo's
+      # edge-to-edge layout needs the 27.1 SDK, so select it by path.
       - name: Select Xcode 27.1
-        if: inputs.xcode == '27.1'
+        if: inputs.xcode != '26.6'
         run: sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
 
-      # Otherwise pin the toolchain rather than take the image's default:
-      # build 1.2.1 (17) was archived with whatever macos-26 defaulted to
-      # that day (26.6) while launch safety ran 26.2. A pin changes only
-      # when someone changes it here.
+      # The fallback, on macos-26.
       - name: Select Xcode 26.6
-        if: inputs.xcode != '27.1'
+        if: inputs.xcode == '26.6'
         run: sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
 
       # The Swift version too: the core-warnings job's newer-compiler leg
@@ -1116,14 +1120,22 @@ jobs:
   app-ipad:
     name: iPad shell (regular width)
     if: inputs.ipad || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-validation'))
-    runs-on: macos-26
-    # Match the native capture lane after the 26.5 simulator's Core Audio
-    # RPC timeout at launch (34518221954): the iOS 26.2 *runtime* is picked
-    # below. The toolchain is the one the phone job and ios-testflight.yml
-    # archive with ("Select Xcode 26.6"); change them together. Current-OS
-    # iPad audio acceptance remains a physical-device gate.
+    # The toolchain is the one the phone job and ios-testflight.yml archive
+    # with (Xcode 27.1 on xcode-27, or the 26.6 fallback on macos-26); change
+    # them together.
+    #
+    # The *runtime*: this lane sat on 26.2 to match the native capture lanes
+    # after the 26.5 simulator's Core Audio RPC timeout at launch
+    # (34518221954) — a fault of 26.5, not a reason for 26.2. With 27.1 the
+    # lane runs on the iOS 27.1 runtime, which the Duo lane proved the
+    # xcode-27 image carries (26.2 is not promised there), and which is the
+    # OS the iOS 18+ sidebar-adaptable shell (SHELL-07) is shown on. If the
+    # abort returns on 27.1, `xcode: 26.6` runs the lane as before.
+    # Current-OS iPad audio acceptance remains a physical-device gate.
+    runs-on: ${{ inputs.xcode == '26.6' && 'macos-26' || 'xcode-27' }}
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DEVELOPER_DIR: ${{ inputs.xcode == '26.6' && '/Applications/Xcode_26.6.app/Contents/Developer' || '/Applications/Xcode_27.1.app/Contents/Developer' }}
+      SIM_RUNTIME: ${{ inputs.xcode == '26.6' && '26.2' || '27.1' }}
     timeout-minutes: 45
     steps:
       # Before anything that shells out through xcrun: when the image drops
@@ -1146,29 +1158,14 @@ jobs:
           brew install xcodegen
           xcodegen generate
 
+      # A plain iPad (not Pro, not mini) as before, created if the image
+      # ships the runtime without one.
       - name: Pick an iPad simulator
         id: sim
         run: |
           set -euo pipefail
           xcodebuild -version
-          python3 - <<'PY'
-          import json, os, subprocess
-          devices = json.loads(subprocess.check_output(
-              ['xcrun', 'simctl', 'list', 'devices', 'available', '--json']))['devices']
-          candidates = [d for runtime, entries in devices.items()
-                        if runtime.endswith('iOS-26-2') for d in entries
-                        if d.get('isAvailable') and d['name'].startswith('iPad')]
-          if not candidates:
-              raise SystemExit('Required iOS 26.2 iPad simulator is not installed')
-          device = max(candidates, key=lambda d: (
-              'Pro' not in d['name'] and 'mini' not in d['name'], d['name']))
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write('id=' + device['udid'] + '\n')
-          print('Using simulator:', device['name'], device['udid'])
-          if device['state'] != 'Booted':
-              subprocess.run(['xcrun', 'simctl', 'boot', device['udid']], check=True)
-          subprocess.run(['xcrun', 'simctl', 'bootstatus', device['udid'], '-b'], check=True)
-          PY
+          python3 scripts/ci/pick-simulator.py --runtime "$SIM_RUNTIME" --match '^iPad' --avoid 'Pro|mini'
 
       - name: Run the shell journey on the iPad
         working-directory: AirlineEmpireApp
