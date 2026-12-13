@@ -13,10 +13,6 @@ name: Stall sampler
 # stacks taken during it.
 
 on:
-  # A dispatch needs the file on the default branch. Until it is there, a
-  # push that touches this file (on any branch) runs it with the defaults.
-  push:
-    paths: ['.github/workflows/stall-sampler.yml']
   workflow_dispatch:
     inputs:
       tests:
