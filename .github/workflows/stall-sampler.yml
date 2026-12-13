@@ -1,0 +1,107 @@
+name: Stall sampler
+
+# Profiles the app while a UI journey runs, on a GitHub macOS runner, for
+# when nobody has a Mac at hand. PR #59 saw XCTest snapshots of the app go
+# unanswered for 30-90 s on the Xcode 27.1 / iOS 27 image (campaign after a
+# day advance, the store story after the deal dialog). A snapshot needs the
+# app's main thread, so the question is what that thread is doing then.
+#
+# A background loop takes a `sample` of the simulator's app process every
+# few seconds while the tests run. Each file holds every thread's stack, the
+# main thread first; the files are uploaded together with the result bundle
+# and the test log, so a stall's timestamp in the log can be matched to the
+# stacks taken during it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: xcodebuild -only-testing selectors
+        default: "-only-testing:AirlineEmpireUITests/CampaignUITests/testTheCampaignReachesTheRegionalEra -only-testing:AirlineEmpireUITests/StoreScreenshotUITests/testCaptureStoreStory"
+      xcode:
+        description: Xcode to build with
+        default: "27.1"
+        type: choice
+        options: ["27.1", "26.6"]
+
+permissions:
+  contents: read
+
+jobs:
+  sample:
+    runs-on: ${{ inputs.xcode == '26.6' && 'macos-26' || 'xcode-27' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer
+
+      - name: Generate the Xcode project
+        working-directory: AirlineEmpireApp
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build for testing
+        working-directory: AirlineEmpireApp
+        run: |
+          set -o pipefail
+          xcodebuild -project AirlineEmpire.xcodeproj -scheme AirlineEmpire \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build-for-testing
+
+      - name: Pick and boot a simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          RUNTIME=$([ '${{ inputs.xcode }}' = '26.6' ] && echo 26.2 || echo 27.1)
+          # Writes id=<udid> to $GITHUB_OUTPUT and boots the device.
+          python3 scripts/ci/pick-simulator.py --runtime "$RUNTIME" --name 'iPhone 17 Pro' --fallback '^iPhone [0-9]+ Pro$'
+
+      - name: Run the journeys while sampling the app
+        working-directory: AirlineEmpireApp
+        timeout-minutes: 90
+        run: |
+          set -uo pipefail
+          mkdir -p ../samples
+          # Sampler: every 5 s, if the app is running, take a 2 s sample of
+          # every thread. File names carry the wall-clock second so they line
+          # up with the "t = …" offsets and timestamps in the test log.
+          (
+            while true; do
+              PID=$(pgrep -f 'AirlineEmpire.app/AirlineEmpire$' | head -1 || true)
+              if [ -n "$PID" ]; then
+                STAMP=$(date -u +%H%M%S)
+                sample "$PID" 2 -mayDie -file "../samples/sample-$STAMP.txt" >/dev/null 2>&1 || true
+                # Main-thread CPU and state at a glance.
+                ps -M -p "$PID" > "../samples/threads-$STAMP.txt" 2>/dev/null || true
+              fi
+              sleep 5
+            done
+          ) &
+          SAMPLER=$!
+          date -u +"tests start %H:%M:%S" | tee ../samples/clock.txt
+          xcodebuild -project AirlineEmpire.xcodeproj -scheme AirlineEmpire \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}" \
+            ${{ inputs.tests }} \
+            -parallel-testing-enabled NO \
+            -resultBundlePath ../samples/Result.xcresult \
+            CODE_SIGNING_ALLOWED=NO test-without-building 2>&1 \
+            | while IFS= read -r line; do printf '%s %s\n' "$(date -u +%H:%M:%S)" "$line"; done \
+            | tee ../samples/test-log.txt
+          STATUS=${PIPESTATUS[0]}
+          kill "$SAMPLER" 2>/dev/null || true
+          date -u +"tests end %H:%M:%S" | tee -a ../samples/clock.txt
+          exit "$STATUS"
+
+      - name: Upload samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stall-samples
+          path: samples
+          retention-days: 7
