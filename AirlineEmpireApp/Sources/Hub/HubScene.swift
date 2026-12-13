@@ -325,7 +325,12 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
         // starts there a quality step down, without it.
         if HubDevice.isReduced {
             quality = 1
-        } else if !ProcessInfo.processInfo.arguments.contains("-AEHubNoBloom") {
+        } else if !Self.isSimulator, !ProcessInfo.processInfo.arguments.contains("-AEHubNoBloom") {
+            // The Simulator cannot run the bloom (it cannot write sRGB
+            // targets), so there the pass would only copy every frame
+            // through unchanged: a full-screen blit on a software GPU that
+            // already aborts under load (SimMetalHost, "excessive GPU
+            // errors", in the Hub view review captures).
             post.install(on: arView)
             bloomInstalled = true
         }
@@ -796,6 +801,13 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
     // MARK: Quality
 
     private var bloomInstalled = false
+    private static let isSimulator: Bool = {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return false
+        #endif
+    }()
     /// 0 full; 1 no bloom, a little less resolution; 2 no shadows, less again.
     private var quality = 0
     private var frameTime: Float = 1.0 / 60
@@ -807,10 +819,14 @@ final class HubSceneController: NSObject, UIGestureRecognizerDelegate {
     /// Steps quality down when frames run long for a few seconds, or the
     /// device runs hot; never back up within a visit, so it cannot oscillate.
     private func adaptQuality(_ dt: Float) {
-        // The Simulator renders in software at its own pace, and the review
-        // captures should show the full look: devices only.
-        #if !targetEnvironment(simulator)
+        // The render cap applies everywhere: the Simulator's software GPU
+        // needs it more than any device (an iPad Pro at 2x is 5.7 million
+        // pixels a frame), and the review captures then show what a device
+        // renders at full quality.
         updateRenderScale()
+        // The Simulator renders at its own pace, so frame times there say
+        // nothing about the device: quality only steps down on hardware.
+        #if !targetEnvironment(simulator)
         if warmUp > 0 {
             warmUp -= dt
             return
