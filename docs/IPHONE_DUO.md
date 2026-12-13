@@ -104,4 +104,15 @@ D-018: with the next release, never in the same one as Phase D + E). See
 4. App Store screenshots: outer 1398 × 2034, inner 2007 × 2853 (portrait).
    Optional now; **required from April 2027** for apps built with the 27.1
    SDK. Add both sizes to `scripts/store-art/showcase.cjs`.
+   - **Outer:** dispatch `store-screenshots.yml` with `duo: true`. The Duo
+     simulator boots folded (outer display only), so the third lane captures
+     the outer set natively.
+   - **Inner:** no `simctl` subcommand or XCTest API unfolds the simulator
+     (Apple Developer Forums thread 847883), so CI cannot capture it. Either
+     unfold by hand in Device Hub and run `StoreScreenshotUITests` on a Mac,
+     or compose the inner set from the iPad captures (Apple DTS: "scaling your
+     content to the required Screenshot specifications").
+   - **Upload:** the App Store Connect API reference lists no Duo
+     `ScreenshotDisplayType` yet (checked December 2026). Find the value
+     App Store Connect accepts before extending `upload-screenshots.mjs`.
 5. Featuring nomination: say "optimized for iPhone Duo, all poses".

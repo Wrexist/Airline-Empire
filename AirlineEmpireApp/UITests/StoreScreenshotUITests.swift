@@ -113,6 +113,14 @@ class StoreScreenshotUITests: AEUITestCase {
 
     private func dismissMarket() -> Bool {
         let done = app.buttons["Done"].firstMatch
+        // On the iPhone Duo's outer display the navigation bar collapses
+        // while the market list is scrolled down, taking Done with it, and
+        // comes back at the top (store-screenshots run 49156838128). Scroll
+        // back up the way a player would before asking for it.
+        let list = app.descendants(matching: .any)["ae-market-list"]
+        for _ in 0..<12 where !done.waitForExistence(timeout: 1) && list.exists {
+            list.swipeDown()
+        }
         guard require(done, "the market's Done button"), tapWhenReady(done) else { return false }
         return app.navigationBars["Aircraft market"].waitForNonExistence(timeout: 10)
     }

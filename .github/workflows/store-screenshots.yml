@@ -15,6 +15,10 @@ on:
         type: choice
         options: [light, dark]
         default: light
+      duo:
+        description: Also capture on the iPhone Duo simulator (outer display; it boots folded)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -25,7 +29,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        device: [iphone, ipad]
+        # The Duo lane is opt-in: the simulator boots folded and no command
+        # unfolds it (docs/IPHONE_DUO.md, "Store screenshots"), so it can only
+        # capture the outer display.
+        device: ${{ fromJSON(inputs.duo && '["iphone","ipad","duo"]' || '["iphone","ipad"]') }}
     # The xcode-27 image is the one with Xcode 27.1 (docs/IPHONE_DUO.md).
     runs-on: xcode-27
     timeout-minutes: 50
@@ -71,6 +78,8 @@ jobs:
         run: |
           if [ "$CAPTURE_DEVICE" = iphone ]; then
             python3 scripts/ci/pick-simulator.py --runtime "$SIM_RUNTIME" --name 'iPhone 17 Pro Max' --fallback '^iPhone [0-9]+ Pro Max$' --status-bar
+          elif [ "$CAPTURE_DEVICE" = duo ]; then
+            python3 scripts/ci/pick-simulator.py --runtime "$SIM_RUNTIME" --match 'Duo' --status-bar
           else
             python3 scripts/ci/pick-simulator.py --runtime "$SIM_RUNTIME" --match '^iPad Pro 13-inch' --status-bar
           fi
