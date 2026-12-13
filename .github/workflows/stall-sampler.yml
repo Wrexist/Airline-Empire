@@ -13,6 +13,10 @@ name: Stall sampler
 # stacks taken during it.
 
 on:
+  # A dispatch needs the file on the default branch. Until it is there, a
+  # push that touches this file (on any branch) runs it with the defaults.
+  push:
+    paths: ['.github/workflows/stall-sampler.yml']
   workflow_dispatch:
     inputs:
       tests:
@@ -37,7 +41,7 @@ jobs:
           persist-credentials: false
 
       - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer
+        run: sudo xcode-select -s /Applications/Xcode_${{ inputs.xcode || '27.1' }}.app/Contents/Developer
 
       - name: Generate the Xcode project
         working-directory: AirlineEmpireApp
@@ -87,7 +91,7 @@ jobs:
           xcodebuild -project AirlineEmpire.xcodeproj -scheme AirlineEmpire \
             -configuration Debug \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}" \
-            ${{ inputs.tests }} \
+            ${{ inputs.tests || '-only-testing:AirlineEmpireUITests/CampaignUITests/testTheCampaignReachesTheRegionalEra -only-testing:AirlineEmpireUITests/StoreScreenshotUITests/testCaptureStoreStory' }} \
             -parallel-testing-enabled NO \
             -resultBundlePath ../samples/Result.xcresult \
             CODE_SIGNING_ALLOWED=NO test-without-building 2>&1 \
