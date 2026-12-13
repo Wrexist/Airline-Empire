@@ -1,5 +1,15 @@
 # Airline Empire — TODO
 
+## Release 1.3 - December 2026
+
+1.3 (build 18) is approved and live. It carries Phase D + E (long haul, dedicated pier, transfer centre; save v18), the lounge comfort change, the 6 December audit fixes and the iOS 27 fixes.
+
+- [x] Build 1.3.0 (18) uploaded and processed; listing and release notes (PR #64); READY_FOR_SALE (App Store Connect read, 13 December 2026).
+- [x] iOS 27 fixes on main (PR #65); Xcode 27.1 release toolchain and the iPad sidebar-adaptable tab view (PR #59, full validation green).
+- [ ] Hub view review flake: PR #66 (Simulator skips bloom, gets the device render cap).
+- [ ] iPhone Duo store screenshots (required April 2027): outer set from `store-screenshots.yml` with `duo: true`; inner set and upload type still open (`docs/IPHONE_DUO.md` step 4).
+- [ ] Next content: hub Step 4, the 18 listed models with no file (Blender Python, `scripts/hub-models/procedural/`).
+
 ## Whole-game audit and fixes - 6 December 2026
 
 Ten audits, 166 findings, no P0. Record: [GAME_AUDIT_2026-12-06.md](../docs/GAME_AUDIT_2026-12-06.md); reports in `docs/audit-2026-12-06/`. Branch `claude/full-audit-fixes`, PR #57.
@@ -18,11 +28,11 @@ The complete, ranked list of what to fix and build is [GAME_AUDIT_2026-10-18.md]
 - [x] Do-first (audit §0) code items: `ubuntu-24.04` pin, zero-rotation assignment guard, administration fix — PR #53.
 - [ ] Owner: physical-device acceptance session (purchases, restore, grace, offline relaunch, hub performance) and the RevenueCat dashboard check.
 - [x] Audit §2–§6 fixes (all P2 and most P3) — PR #53. Not done: rival estimator TD-035/036 (needs its own measured balance phase).
-- [ ] Wave 2 features: long-haul multi-day rotations + dedicated pier (Phase D) and transfer centre + connecting passengers (Phase E) merged onto the audit fixes on `claude/hub-phase-d-e-rebased` (save v18, D-018; ships alone, after the Xcode 27.1 release); still open: offline catch-up + hub moments + TD-027/TD-034, the 18 missing hub models.
+- [x] Wave 2 features: long-haul multi-day rotations + dedicated pier (Phase D) and transfer centre + connecting passengers (Phase E), save v18 — PR #60, shipped in 1.3. Offline catch-up (AE-050), hub moments, TD-027 and TD-034 were already done. Still open: the 18 missing hub models (hub Step 4).
 - [x] iPhone Duo: app compiles with Xcode 27.1 / iOS 27.1 SDK; hub and shell survive folds; Duo CI lane green on the Duo simulator (iOS 27.1) — PR #52.
 - [x] Release toolchain moved to Xcode 27.1 on `xcode-27` (branch `claude/xcode-27-ipad-shell`): `ios-testflight.yml` defaults to 27.1 and always runs the Duo lane; CI phone and iPad jobs, launch safety, store screenshots, launch clips, map camera and release performance build with 27.1 on the iOS 27.1 runtime. Hub review stays on Xcode 26.2. `xcode: 26.6` is the fallback on `macos-26`.
 - [x] SHELL-07 (same branch): iPad on iOS 18+ uses one sidebar-adaptable `TabView`, airline name in the sidebar header; iPhone, Duo and iOS 17 unchanged.
-- [ ] CI on macOS: dispatch `ci.yml` with `suite=full ipad=true duo=true` (27.1 is the default) and `launch-safety.yml`; confirm the compile, the iPad shell journey in the adaptable tab view, StoreKit on the 27.1 runtime and the Duo lane. Then `store-screenshots.yml` for the re-shot iPad set.
+- [x] CI on macOS: full validation with iPad and Duo on Xcode 27.1 and launch safety, green on PR #59 (13 December 2026).
 - [ ] iPhone Duo: manual fold test, Duo store screenshots (required April 2027), then the release (27.1 is now the default toolchain; the owner uploads).
 
 ## Release 1.2.1 - 14 October 2026
@@ -44,12 +54,12 @@ PR #42 (`feature/hub-view-3d`). Handoff, gap list and the step-by-step plan: [HU
 - [x] Step 2: density (vehicles, queues, kiosks, FIDS, heatmap, route line, curved roads) — PRs #43–#48.
 - [x] Step 3: procedural glass and night palette — PRs #43–#48.
 - [ ] Step 4: authored USDZ models in model-list priority order, built as Blender Python scripts (`scripts/hub-models/procedural/`, no Meshy — owner's choice 11 Oct). 18 listed models still have no file and no slot (audit 18 Oct §7).
-- [ ] Step 5: bloom + SSAO post-process.
+- [ ] Step 5: SSAO post-process (bloom is in, `HubPostProcess`).
 - [ ] Step 6: physical-device performance pass.
 - [ ] Step 7: owner approves the comparison sheet; enable for 1.1.
 - [x] Upgrades step 1: lounge and ground services bought, built and seen inside the hub (`HUB_HANDOFF.md` §0c).
 - [x] Upgrades step 2, first wave: buildings take game days, maintenance hangar, crew base, hub status (Station/Base/Main base), locked plots, construction stages, blueprint preview, ceremonies, hub story (D-017, `HUB_HANDOFF.md` §0d).
-- [ ] Upgrades step 2, next: dedicated pier (Phase D), then hub designation and transfer centre (Phase E) — [HUB_PROGRESSION_PLAN.md](../docs/HUB_PROGRESSION_PLAN.md) §5. Implemented and rebased on the audit fixes (`claude/hub-phase-d-e-rebased`, save v18); open until its macOS CI is green and it ships in its own release (D-018).
+- [x] Upgrades step 2, next: dedicated pier (Phase D), then hub designation and transfer centre (Phase E) — [HUB_PROGRESSION_PLAN.md](../docs/HUB_PROGRESSION_PLAN.md) §5. PR #60, shipped in 1.3.
 - [x] Owner decisions §9.5, §9.7, §9.8 settled in D-018: no congestion for now, hub moments stay in-game; the lounge feeds comfort reputation (done on `claude/lounge-comfort`, ships after D + E).
 
 ## Whole-game audit - 25 September 2026
