@@ -21,6 +21,8 @@ reasons = {entry["NSPrivacyAccessedAPIType"]: entry["NSPrivacyAccessedAPITypeRea
            for entry in manifest["NSPrivacyAccessedAPITypes"]}
 if "CA92.1" not in reasons.get("NSPrivacyAccessedAPICategoryUserDefaults", []):
     errors.append("Missing private UserDefaults reason CA92.1")
+if "C617.1" not in reasons.get("NSPrivacyAccessedAPICategoryFileTimestamp", []):
+    errors.append("Missing app-container file timestamp reason C617.1")
 
 class Links(HTMLParser):
     def handle_starttag(self, tag, attrs):

@@ -452,7 +452,7 @@ the decorative illustration is not used here. The shot list and captions are in
 - **Phone Number** — `+46723241663`
 - **Email** — `isacmolin@gmail.com`
 
-**Notes** — 3975/4000 characters
+**Notes** — 3971/4000 characters
 
 ```text
 Airline Empire is a single-player airline management simulation. No sign-in is required.
@@ -461,9 +461,10 @@ NEW IN 1.3
 A transfer centre makes the main base a Hub where passengers connect; a dedicated pier adds slots; long-haul trips can span days. In-game cash only, National era. No new purchases or data collection.
 
 WHAT THE APP DOES NOT DO
-• No account, no sign-in, no user-generated content, no social features, no chat.
+• No account or required sign-in, no user-generated content, no chat.
+• Optional Game Center: achievements and three leaderboards. Sign-in is offered only from Settings, and the game plays the same without it.
 • Gameplay works offline. Prices, purchases and Restore purchases use Apple's StoreKit services and need a connection. Legal and support links open web pages. When reopened, the simulation catches up a little, capped at one game week.
-• No advertising or cross-app tracking. RevenueCat uses anonymous purchase history for functionality and analytics. Gameplay stays local. The privacy label declares purchase history, not linked to identity and not used for tracking; private UserDefaults use (CA92.1) covers preferences and Pro offer history.
+• No advertising or cross-app tracking. RevenueCat uses anonymous purchase history for functionality and analytics. Saved games stay on the device. The privacy label declares purchase history, not linked to identity and not used for tracking.
 • No gambling, loot boxes or randomised paid rewards; the only randomness is the player's own repeatable world seed.
 
 IN-APP PURCHASES
@@ -497,9 +498,6 @@ No violence, sexual content, profanity, substances, gambling or horror. The subj
 
 CONTENT AND LIKENESS
 Cities and airports use factual names, codes and locations. Everything commercial is fictional: airlines, liveries, aircraft and manufacturers were invented for this simulation. No real airline or manufacturer trademark is depicted or referenced, no airport branding or imagery is used, and no real-world flight data is used.
-
-CONTACT
-Use the App Review contact supplied with the submission.
 ```
 
 - **Attachment** — none needed.

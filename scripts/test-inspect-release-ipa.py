@@ -51,6 +51,15 @@ class ExportedAppTests(unittest.TestCase):
     def test_missing_privacy_manifest_is_rejected(self):
         self.assertFalse(self.inspect(manifest=False)['passed'])
 
+    def test_missing_required_reason_is_rejected(self):
+        declared = self.privacy['NSPrivacyAccessedAPITypes']
+        for category in ('UserDefaults', 'FileTimestamp'):
+            with self.subTest(category=category):
+                self.privacy['NSPrivacyAccessedAPITypes'] = [
+                    x for x in declared
+                    if x['NSPrivacyAccessedAPIType'] != 'NSPrivacyAccessedAPICategory' + category]
+                self.assertFalse(self.inspect()['passed'])
+
     def test_tracking_contradiction_is_rejected(self):
         self.privacy['NSPrivacyTracking'] = True
         self.assertFalse(self.inspect()['passed'])

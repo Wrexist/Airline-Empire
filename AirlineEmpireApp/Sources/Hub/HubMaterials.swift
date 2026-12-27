@@ -63,7 +63,7 @@ final class HubMaterials {
     /// ignores alpha: the ring fades by darkening (`brightness` 0…1) and its
     /// texture is white on black, where black adds nothing.
     func additivePulse(brightness: Float) -> RealityKit.Material? {
-        guard let additive else { return nil }
+        guard let additive, let ring = texture("ringAdditive", Self.ringAdditiveImage) else { return nil }
         // Quantised and kept: four rings asked every frame would otherwise
         // build four materials a frame.
         let step = Self.pulseStep(brightness)
@@ -73,7 +73,7 @@ final class HubMaterials {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         HubPalette.queueGlow.mixed(with: HubPalette.pulse, 0.45).getRed(&r, green: &g, blue: &b, alpha: &a)
         m.color = .init(tint: UIColor(red: r * k, green: g * k, blue: b * k, alpha: 1),
-                        texture: .init(texture("ringAdditive", Self.ringAdditiveImage)))
+                        texture: .init(ring))
         m.blending = .transparent(opacity: 1.0)
         additiveCache[step] = m
         return m
@@ -210,12 +210,12 @@ final class HubMaterials {
         case .office(let floors):
             var m = PhysicallyBasedMaterial()
             let tex = texture("office\(floors)\(night)") { Self.officeImage(floors: floors, night: night) }
-            m.baseColor = .init(tint: p.building, texture: .init(tex))
+            m.baseColor = .init(tint: p.building, texture: tex.map { PhysicallyBasedMaterial.Texture($0) })
             m.roughness = .init(floatLiteral: 0.8)
-            if night {
+            // No glow without its mask: a plain emissive would light the whole façade.
+            if night, let glow = texture("officeGlow\(floors)", { Self.officeImage(floors: floors, night: true, glowOnly: true) }) {
                 // Only the lit windows glow; the façade between them stays
                 // in the night palette.
-                let glow = texture("officeGlow\(floors)") { Self.officeImage(floors: floors, night: true, glowOnly: true) }
                 m.emissiveColor = .init(color: .white, texture: .init(glow))
                 m.emissiveIntensity = 1.2
             }
@@ -225,10 +225,11 @@ final class HubMaterials {
         }
     }
 
-    private func texture(_ name: String, _ image: () -> CGImage?) -> TextureResource {
+    /// Nil when the image or its texture cannot be made; the material is then
+    /// drawn plain, in its tint alone.
+    private func texture(_ name: String, _ image: () -> CGImage?) -> TextureResource? {
         if let t = textures[name] { return t }
         let t = image().flatMap { try? TextureResource(image: $0, options: .init(semantic: .color)) }
-            ?? (try! TextureResource(image: Self.solid(), options: .init(semantic: .color)))
         textures[name] = t
         return t
     }
@@ -247,10 +248,6 @@ final class HubMaterials {
         format.scale = 1
         format.opaque = false
         return UIGraphicsImageRenderer(size: size, format: format).image { draw($0.cgContext) }.cgImage
-    }
-
-    nonisolated static func solid() -> CGImage {
-        render(CGSize(width: 4, height: 4)) { $0.setFillColor(UIColor.white.cgColor); $0.fill(CGRect(x: 0, y: 0, width: 4, height: 4)) }!
     }
 
     /// A soft radial falloff: contact shadows and glows.
