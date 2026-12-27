@@ -65,10 +65,12 @@ def inspect(path, version, build):
                            'NSPrivacyCollectedDataTypePurposeAnalytics'}
                 if not purposes or not purposes.issubset(allowed):
                     errors.append('Purchase History purposes differ from the published label')
-            defaults = [x for x in privacy.get('NSPrivacyAccessedAPITypes', [])
-                        if x.get('NSPrivacyAccessedAPIType') == 'NSPrivacyAccessedAPICategoryUserDefaults']
-            if len(defaults) != 1 or 'CA92.1' not in defaults[0].get('NSPrivacyAccessedAPITypeReasons', []):
-                errors.append('The UserDefaults required-reason declaration is missing')
+            for category, reason, label in (('UserDefaults', 'CA92.1', 'UserDefaults'),
+                                            ('FileTimestamp', 'C617.1', 'file timestamp')):
+                declared = [x for x in privacy.get('NSPrivacyAccessedAPITypes', [])
+                            if x.get('NSPrivacyAccessedAPIType') == 'NSPrivacyAccessedAPICategory' + category]
+                if len(declared) != 1 or reason not in declared[0].get('NSPrivacyAccessedAPITypeReasons', []):
+                    errors.append(f'The {label} required-reason declaration is missing')
         test_resources = [n for n in names if n.startswith(root)
                           and (n.endswith('.storekit') or n.endswith('/store-campaign.json')
                                or '.xctest/' in n)]

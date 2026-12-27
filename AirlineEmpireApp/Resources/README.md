@@ -2,11 +2,19 @@
 
 ## `PrivacyInfo.xcprivacy`
 
-Apple's privacy manifest, required for App Store submission. It declares no
-tracking, no collected data and no required-reason API use — all three derived
-from the code, not from a template. Read the comment inside it before changing
-anything: if one of those three facts stops being true, the file changes in the
-same commit as the code that changed it.
+Apple's privacy manifest, required for App Store submission. All of it is
+derived from the code, not from a template:
+
+- No tracking and no tracking domains.
+- One collected data type: anonymous purchase history (RevenueCat), not linked
+  to identity, for app functionality and analytics.
+- Two required-reason APIs: `UserDefaults` (`CA92.1`, preferences and Pro offer
+  history) and file timestamps (`C617.1`, the daily save point's modification
+  date, read by `SaveStore.swift` inside the app container).
+
+If one of these facts changes, the manifest changes in the same commit as the
+code, along with `scripts/check-release-readiness.py` and
+`scripts/inspect-release-ipa.py`.
 
 ## `Assets.xcassets`
 
